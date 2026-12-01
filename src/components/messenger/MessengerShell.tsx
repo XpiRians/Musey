@@ -1,0 +1,2114 @@
+'use client';
+
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  ArrowLeft,
+  Bell,
+  BellOff,
+  Loader2,
+  Megaphone,
+  MessageSquare,
+  Moon,
+  PanelRight,
+  Pin,
+  PinOff,
+  Search,
+  Settings,
+  Shield,
+  Smartphone,
+  Sun,
+  User,
+  Users,
+  Zap,
+} from 'lucide-react';
+import {
+  REALTIME_CHANNELS,
+  type AuthUserSummary,
+  type ContactItem,
+  type ConversationSummary,
+  type MessageItem,
+  type NotificationItem,
+  type NotificationPreferencesDto,
+  type PublicUserSummary,
+  type StageProgressItem,
+  type ThemePreference,
+  type UserBlockItem,
+  type UserProfile,
+} from '@/contracts';
+import {
+  addContactApi,
+  blockUserApi,
+  fetchHealthStatus,
+  fetchMyProfile,
+  fetchNotificationPreferencesApi,
+  fetchStageRoadmap,
+  listBlockedUsersApi,
+  listContactsApi,
+  listConversationsApi,
+  listNotificationsApi,
+  logoutAccount,
+  markConversationDeliveredApi,
+  markConversationReadApi,
+  markNotificationsReadApi,
+  openDirectConversationApi,
+  removeContactApi,
+  savePushSubscriptionApi,
+  searchUsersApi,
+  touchLastSeenApi,
+  unblockUserApi,
+  updateConversationPreferencesApi,
+  updateNotificationPreferencesApi,
+  type HealthResponseData,
+} from '@/client/api-client';
+import {
+  getSupabaseBrowserClient,
+  syncSupabaseRealtimeAuth,
+} from '@/client/supabase';
+import {
+  applyColorSchemePreference,
+  toggleTwoStateColorScheme,
+  useColorSchemeState,
+} from '@/client/theme';
+import { translateApiError } from '@/i18n';
+import { useI18n } from '@/i18n/I18nProvider';
+import { MuseyLogo } from '@/components/brand/MuseyLogo';
+import { ModalDialog } from '@/components/common/ModalDialog';
+import { UserAvatar } from '@/components/common/UserAvatar';
+import { ChannelCommentsModal } from './ChannelCommentsModal';
+import { ChatThreadPanel } from './ChatThreadPanel';
+import { CommunityManageModal } from './CommunityManageModal';
+import { ContactsWorkspace } from './ContactsWorkspace';
+import { ConversationSidebar } from './ConversationSidebar';
+import { CreateCommunityModal } from './CreateCommunityModal';
+import { InspectorDrawer } from './InspectorDrawer';
+import { NavRail } from './NavRail';
+import { NotificationsWorkspace } from './NotificationsWorkspace';
+import { SettingsWorkspace } from './SettingsWorkspace';
+import { UserProfileModal } from './UserProfileModal';
+import type {
+  ConversationFilter,
+  MobilePane,
+  NavSection,
+  RealtimeConnectionState,
+  RealtimeMessageEvent,
+  RealtimeMessageRecord,
+  UiActionResult,
+} from './types';
+
+interface MessengerShellProps {
+  initialHealth: HealthResponseData;
+  initialStages: StageProgressItem[];
+  initialUser: AuthUserSummary;
+  initialProfile: UserProfile | null;
+  initialConversations: ConversationSummary[];
+  initialContacts: ContactItem[];
+}
+
+function sortByRecent(items: ConversationSummary[]): ConversationSummary[] {
+  return [...items].sort((a, b) => {
+    const pinDiff = (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+    if (pinDiff !== 0) return pinDiff;
+    const tA = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0;
+    const tB = b.lastMessageAt ? Date.parse(b.lastMessageAt) : 0;
+    return tB - tA;
+  });
+}
+
+function playNotificationTone() {
+  if (typeof window === 'undefined') return;
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.24);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
+  } catch {
+    // Ignore autoplay/audio restriction.
+  }
+}
+
+export function MessengerShell({
+  initialHealth,
+  initialStages,
+  initialUser,
+  initialProfile,
+  initialConversations,
+  initialContacts,
+}: MessengerShellProps) {
+  const router = useRouter();
+  const { locale, t, setLocale } = useI18n();
+  const modalSearchId = useId();
+
+  const [activeSection, setActiveSection] = useState<NavSection>('chats');
+  const [mobilePane, setMobilePane] = useState<MobilePane>('list');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<ConversationFilter>('all');
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatQuery, setNewChatQuery] = useState('');
+  const [newChatSearching, setNewChatSearching] = useState(false);
+  const [newChatResults, setNewChatResults] = useState<PublicUserSummary[]>([]);
+  const [newChatError, setNewChatError] = useState<string | null>(null);
+  const [openingNewChatUserId, setOpeningNewChatUserId] = useState<
+    string | null
+  >(null);
+
+  const [health, setHealth] = useState<HealthResponseData>(initialHealth);
+  const [stages, setStages] = useState<StageProgressItem[]>(initialStages);
+  const [profile, setProfile] = useState<UserProfile | null>(initialProfile);
+
+  const [conversations, setConversations] = useState<ConversationSummary[]>(
+    sortByRecent(initialConversations),
+  );
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    string | null
+  >(initialConversations[0]?.id ?? null);
+
+  const [contacts, setContacts] = useState<ContactItem[]>(initialContacts);
+  const [contactsLoading, setContactsLoading] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
+  const [profileModalUserId, setProfileModalUserId] = useState<string | null>(
+    null,
+  );
+  const [createCommunityMode, setCreateCommunityMode] = useState<
+    'group' | 'channel' | 'invite' | null
+  >(null);
+  const [manageCommunityOpen, setManageCommunityOpen] = useState(false);
+  const [commentsPost, setCommentsPost] = useState<MessageItem | null>(null);
+  const [realtimeState, setRealtimeState] =
+    useState<RealtimeConnectionState>('connecting');
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [syncVersion, setSyncVersion] = useState(0);
+  const [profileSyncVersion, setProfileSyncVersion] = useState(0);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationPrefs, setNotificationPrefs] =
+    useState<NotificationPreferencesDto>({
+      soundEnabled: true,
+      browserNotificationsEnabled: false,
+      pushEnabled: false,
+    });
+  const [blockedUsers, setBlockedUsers] = useState<UserBlockItem[]>([]);
+
+  const {
+    preference: themePreference,
+    system: systemTheme,
+    resolved: resolvedTheme,
+  } = useColorSchemeState();
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const conversationIdsRef = useRef<Set<string>>(
+    new Set(initialConversations.map((c) => c.id)),
+  );
+  const mutedConvIdsRef = useRef<Set<string>>(new Set());
+  const blockedIdsRef = useRef<Set<string>>(new Set());
+  const notificationPrefsRef = useRef<NotificationPreferencesDto>(
+    notificationPrefs,
+  );
+  const peerUserIdsRef = useRef<Set<string>>(new Set());
+  const onlineVisibilityRef = useRef(profile?.onlineVisibility ?? 'everyone');
+  const messageListenersRef = useRef<
+    Set<(event: RealtimeMessageEvent) => void>
+  >(new Set());
+  const activeViewRef = useRef<{
+    activeSection: NavSection;
+    selectedConversationId: string | null;
+  }>({
+    activeSection: 'chats',
+    selectedConversationId: initialConversations[0]?.id ?? null,
+  });
+  const lastSentReadUntilRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    conversationIdsRef.current = new Set(conversations.map((c) => c.id));
+    mutedConvIdsRef.current = new Set(
+      conversations.filter((c) => c.isMuted).map((c) => c.id),
+    );
+    const peerIds = new Set<string>();
+    for (const conv of conversations) {
+      if (conv.peer?.id) peerIds.add(conv.peer.id);
+    }
+    for (const contact of contacts) {
+      peerIds.add(contact.contactUserId);
+    }
+    if (profileModalUserId) {
+      peerIds.add(profileModalUserId);
+    }
+    peerUserIdsRef.current = peerIds;
+  }, [contacts, conversations, profileModalUserId]);
+
+  useEffect(() => {
+    blockedIdsRef.current = new Set(blockedUsers.map((b) => b.blockedUserId));
+  }, [blockedUsers]);
+
+  useEffect(() => {
+    notificationPrefsRef.current = notificationPrefs;
+  }, [notificationPrefs]);
+
+  useEffect(() => {
+    onlineVisibilityRef.current = profile?.onlineVisibility ?? 'everyone';
+  }, [profile?.onlineVisibility]);
+
+  useEffect(() => {
+    const pingPresence = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void touchLastSeenApi().catch(() => {});
+      }
+    };
+    pingPresence();
+    const timer = window.setInterval(pingPresence, 45_000);
+    const handleVis = () => pingPresence();
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
+  }, []);
+
+  useEffect(() => {
+    activeViewRef.current = {
+      activeSection,
+      selectedConversationId,
+    };
+  }, [activeSection, selectedConversationId]);
+
+  useEffect(() => {
+    if (initialProfile?.preferredLocale) {
+      setLocale(initialProfile.preferredLocale);
+    }
+  }, [initialProfile?.preferredLocale, setLocale]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes] =
+          await Promise.all([
+            fetchHealthStatus(),
+            fetchStageRoadmap(),
+            listNotificationsApi(),
+            fetchNotificationPreferencesApi(),
+            listBlockedUsersApi(),
+          ]);
+        if (!cancelled && healthRes.ok) setHealth(healthRes.data);
+        if (!cancelled && roadmapRes.ok) setStages(roadmapRes.data.stages);
+        if (!cancelled && notifRes.ok) setNotifications(notifRes.data);
+        if (!cancelled && prefsRes.ok) setNotificationPrefs(prefsRes.data);
+        if (!cancelled && blocksRes.ok) setBlockedUsers(blocksRes.data);
+      } catch {
+        // Keep SSR snapshot on transient errors.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    try {
+      const res = await fetchMyProfile();
+      if (res.ok) {
+        setProfile(res.data);
+        if (res.data.preferredLocale) {
+          setLocale(res.data.preferredLocale);
+        }
+      }
+    } catch {
+      // Ignore transient refresh failure.
+    }
+  }, [setLocale]);
+
+  const refreshConversations = useCallback(async () => {
+    try {
+      const res = await listConversationsApi();
+      if (res.ok) {
+        setConversations(sortByRecent(res.data));
+      }
+    } catch {
+      // Ignore transient refresh failure.
+    }
+  }, []);
+
+  const refreshContacts = useCallback(async () => {
+    setContactsLoading(true);
+    setContactsError(null);
+    try {
+      const res = await listContactsApi();
+      if (!res.ok) {
+        setContactsError(
+          translateApiError(locale, res.error.code, res.error.message),
+        );
+      } else {
+        setContacts(res.data);
+      }
+    } catch {
+      setContactsError(t.apiErrors.fallback);
+    } finally {
+      setContactsLoading(false);
+    }
+  }, [locale, t.apiErrors.fallback]);
+
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const res = await listNotificationsApi();
+      if (res.ok) {
+        setNotifications(res.data);
+      }
+    } catch {
+      // Ignore transient refresh failure.
+    }
+  }, []);
+
+  const refreshBlocks = useCallback(async () => {
+    try {
+      const res = await listBlockedUsersApi();
+      if (res.ok) {
+        setBlockedUsers(res.data);
+      }
+    } catch {
+      // Ignore transient refresh failure.
+    }
+  }, []);
+
+  const subscribeToMessages = useCallback(
+    (listener: (event: RealtimeMessageEvent) => void) => {
+      messageListenersRef.current.add(listener);
+      return () => {
+        messageListenersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
+
+  // Multiplexed Supabase Realtime lifecycle: single WebSocket carrying Postgres Changes + Presence
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let hasConnectedOnce = false;
+    let userChannel: ReturnType<typeof supabase.channel> | null = null;
+    let presenceChannel: ReturnType<typeof supabase.channel> | null = null;
+
+    const triggerCatchUpSync = () => {
+      if (cancelled) return;
+      setSyncVersion((prev) => prev + 1);
+      void refreshConversations();
+      void refreshContacts();
+      void refreshProfile();
+    };
+
+    const emitMessageEvent = (event: RealtimeMessageEvent) => {
+      for (const listener of messageListenersRef.current) {
+        listener(event);
+      }
+    };
+
+    const cleanupChannels = async () => {
+      const activeUserChannel = userChannel;
+      const activePresenceChannel = presenceChannel;
+      userChannel = null;
+      presenceChannel = null;
+      if (activeUserChannel) {
+        await supabase.removeChannel(activeUserChannel);
+      }
+      if (activePresenceChannel) {
+        await supabase.removeChannel(activePresenceChannel);
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer !== null) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setRealtimeState('offline');
+        return;
+      }
+      setRealtimeState('reconnecting');
+      const delayMs = Math.min(
+        15000,
+        Math.round(1500 * Math.pow(1.6, reconnectAttempt)),
+      );
+      reconnectAttempt += 1;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!cancelled) {
+          void connectRealtime();
+        }
+      }, delayMs);
+    };
+
+    const syncPresenceState = () => {
+      if (!presenceChannel || cancelled) return;
+      const state = presenceChannel.presenceState<Record<string, unknown>>();
+      const nextOnline = new Set<string>();
+      for (const [key, presences] of Object.entries(state)) {
+        if (key) nextOnline.add(key);
+        if (Array.isArray(presences)) {
+          for (const item of presences) {
+            const uid =
+              typeof item?.user_id === 'string' ? item.user_id : null;
+            if (uid) nextOnline.add(uid);
+          }
+        }
+      }
+      setOnlineUserIds(nextOnline);
+    };
+
+    const connectRealtime = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setRealtimeState('offline');
+        return;
+      }
+
+      setRealtimeState(hasConnectedOnce ? 'reconnecting' : 'connecting');
+      await syncSupabaseRealtimeAuth(supabase);
+      if (cancelled) return;
+
+      await cleanupChannels();
+      if (cancelled) return;
+
+      const normalizeMessageKind = (
+        rawKind: unknown,
+      ): RealtimeMessageRecord['kind'] => {
+        if (
+          rawKind === 'media' ||
+          rawKind === 'voice' ||
+          rawKind === 'poll' ||
+          rawKind === 'system'
+        ) {
+          return rawKind;
+        }
+        return 'text';
+      };
+
+      const nextUserChannel = supabase
+        .channel(REALTIME_CHANNELS.userInbox(initialUser.id))
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'messages',
+          },
+          (payload) => {
+            const row = payload.new as Partial<RealtimeMessageRecord>;
+            if (
+              !row?.id ||
+              !row.conversation_id ||
+              !row.sender_id ||
+              !row.created_at
+            ) {
+              return;
+            }
+
+            const kind = normalizeMessageKind(row.kind);
+            const bodyText = typeof row.body === 'string' ? row.body : null;
+            const normalizedRow: RealtimeMessageRecord = {
+              id: row.id,
+              conversation_id: row.conversation_id,
+              sender_id: row.sender_id,
+              reply_to_id: row.reply_to_id ?? null,
+              forwarded_from_message_id: row.forwarded_from_message_id ?? null,
+              forwarded_from_user_id: row.forwarded_from_user_id ?? null,
+              topic_id: row.topic_id ?? null,
+              kind,
+              body: bodyText,
+              client_nonce: row.client_nonce ?? null,
+              created_at: row.created_at,
+              edited_at: row.edited_at ?? null,
+              deleted_at: row.deleted_at ?? null,
+            };
+
+            emitMessageEvent({ type: 'INSERT', row: normalizedRow });
+
+            if (normalizedRow.sender_id !== initialUser.id) {
+              void markConversationDeliveredApi(
+                normalizedRow.conversation_id,
+                normalizedRow.created_at,
+              ).catch(() => {});
+            }
+
+            if (!conversationIdsRef.current.has(normalizedRow.conversation_id)) {
+              void refreshConversations();
+              return;
+            }
+
+            const isViewingThread =
+              activeViewRef.current.activeSection === 'chats' &&
+              activeViewRef.current.selectedConversationId ===
+                normalizedRow.conversation_id &&
+              typeof document !== 'undefined' &&
+              document.visibilityState === 'visible';
+
+            const shouldIncrementUnread =
+              normalizedRow.sender_id !== initialUser.id && !isViewingThread;
+
+            if (
+              shouldIncrementUnread &&
+              !mutedConvIdsRef.current.has(normalizedRow.conversation_id) &&
+              !blockedIdsRef.current.has(normalizedRow.sender_id)
+            ) {
+              if (notificationPrefsRef.current.soundEnabled) {
+                playNotificationTone();
+              }
+              if (
+                notificationPrefsRef.current.browserNotificationsEnabled &&
+                typeof document !== 'undefined' &&
+                document.visibilityState !== 'visible' &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                try {
+                  new Notification('Musey', {
+                    body:
+                      bodyText && bodyText.trim().length > 0
+                        ? bodyText.trim().slice(0, 120)
+                        : kind === 'voice'
+                          ? 'Voice message'
+                          : 'Media attachment',
+                    tag: `musey-conv-${normalizedRow.conversation_id}`,
+                  });
+                } catch {
+                  // Ignore notification errors in restricted contexts.
+                }
+              }
+            }
+
+            const fallbackPreview =
+              bodyText && bodyText.trim().length > 0
+                ? bodyText.trim().slice(0, 140)
+                : kind === 'voice'
+                  ? '[voice]'
+                  : kind === 'media'
+                    ? '[media]'
+                    : '';
+
+            setConversations((prev) => {
+              if (
+                !prev.some((c) => c.id === normalizedRow.conversation_id)
+              ) {
+                return prev;
+              }
+              return sortByRecent(
+                prev.map((c) =>
+                  c.id === normalizedRow.conversation_id
+                    ? {
+                        ...c,
+                        lastMessagePreview: normalizedRow.deleted_at
+                          ? c.lastMessagePreview
+                          : fallbackPreview || c.lastMessagePreview,
+                        lastMessageSenderId: normalizedRow.sender_id,
+                        lastMessageAt: normalizedRow.created_at,
+                        unreadCount: shouldIncrementUnread
+                          ? (c.unreadCount || 0) + 1
+                          : c.unreadCount,
+                      }
+                    : c,
+                ),
+              );
+            });
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'messages',
+          },
+          (payload) => {
+            const row = payload.new as Partial<RealtimeMessageRecord>;
+            if (!row?.id || !row.conversation_id || !row.created_at) return;
+            emitMessageEvent({
+              type: 'UPDATE',
+              row: {
+                id: row.id,
+                conversation_id: row.conversation_id,
+                sender_id: row.sender_id ?? '',
+                kind: normalizeMessageKind(row.kind),
+                body: typeof row.body === 'string' ? row.body : null,
+                client_nonce: row.client_nonce ?? null,
+                created_at: row.created_at,
+                edited_at: row.edited_at ?? null,
+                deleted_at: row.deleted_at ?? null,
+              },
+            });
+            void refreshConversations();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'messages',
+          },
+          (payload) => {
+            const oldRow = payload.old as Partial<RealtimeMessageRecord>;
+            if (oldRow?.id && oldRow.conversation_id) {
+              emitMessageEvent({
+                type: 'DELETE',
+                row: {
+                  id: oldRow.id,
+                  conversation_id: oldRow.conversation_id,
+                  sender_id: oldRow.sender_id ?? '',
+                  kind: normalizeMessageKind(oldRow.kind),
+                  body: typeof oldRow.body === 'string' ? oldRow.body : null,
+                  client_nonce: oldRow.client_nonce ?? null,
+                  created_at: oldRow.created_at ?? new Date().toISOString(),
+                  edited_at: oldRow.edited_at ?? null,
+                  deleted_at: oldRow.deleted_at ?? null,
+                },
+              });
+            }
+            void refreshConversations();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'message_attachments',
+          },
+          (payload) => {
+            const attRow = payload.new as {
+              message_id?: string | null;
+              conversation_id?: string | null;
+            };
+            if (!attRow?.message_id || !attRow.conversation_id) return;
+            emitMessageEvent({
+              type: 'ATTACHMENT_UPDATE',
+              row: {
+                id: attRow.message_id,
+                conversation_id: attRow.conversation_id,
+                sender_id: '',
+                kind: 'media',
+                body: null,
+                client_nonce: null,
+                created_at: new Date().toISOString(),
+                edited_at: null,
+                deleted_at: null,
+              },
+            });
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'conversations',
+          },
+          () => {
+            void refreshConversations();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'conversation_members',
+          },
+          (payload) => {
+            const row = payload.new as {
+              conversation_id?: string;
+              user_id?: string;
+              last_read_at?: string | null;
+              last_delivered_at?: string | null;
+              is_muted?: boolean;
+              is_pinned?: boolean;
+            };
+            if (
+              row?.conversation_id &&
+              row.user_id &&
+              row.user_id !== initialUser.id &&
+              (row.last_read_at || row.last_delivered_at) &&
+              payload.eventType === 'UPDATE'
+            ) {
+              const incomingReadMs = row.last_read_at
+                ? Date.parse(row.last_read_at)
+                : Number.NaN;
+              const incomingDeliveredMs = row.last_delivered_at
+                ? Date.parse(row.last_delivered_at)
+                : Number.NaN;
+              setConversations((prev) =>
+                prev.map((c) => {
+                  if (c.id !== row.conversation_id) return c;
+                  const currentReadMs = c.peerLastReadAt
+                    ? Date.parse(c.peerLastReadAt)
+                    : 0;
+                  const currentDeliveredMs = c.peerLastDeliveredAt
+                    ? Date.parse(c.peerLastDeliveredAt)
+                    : 0;
+                  const nextReadAt =
+                    Number.isFinite(incomingReadMs) &&
+                    incomingReadMs > currentReadMs
+                      ? (row.last_read_at ?? c.peerLastReadAt)
+                      : c.peerLastReadAt;
+                  const nextDeliveredAt =
+                    Number.isFinite(incomingDeliveredMs) &&
+                    incomingDeliveredMs > currentDeliveredMs
+                      ? (row.last_delivered_at ?? c.peerLastDeliveredAt)
+                      : c.peerLastDeliveredAt;
+                  if (
+                    nextReadAt === c.peerLastReadAt &&
+                    nextDeliveredAt === c.peerLastDeliveredAt
+                  ) {
+                    return c;
+                  }
+                  return {
+                    ...c,
+                    peerLastReadAt: nextReadAt,
+                    peerLastDeliveredAt: nextDeliveredAt,
+                  };
+                }),
+              );
+              return;
+            }
+            void refreshConversations();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'notifications',
+          },
+          () => {
+            void refreshNotifications();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'user_blocks',
+          },
+          () => {
+            void refreshBlocks();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'contacts',
+          },
+          () => {
+            void refreshContacts();
+            void refreshConversations();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'profiles',
+          },
+          (payload) => {
+            const row = payload.new as { id?: string };
+            if (!row?.id) return;
+            setProfileSyncVersion((prev) => prev + 1);
+            if (row.id === initialUser.id) {
+              void refreshProfile();
+              return;
+            }
+            if (peerUserIdsRef.current.has(row.id)) {
+              void refreshConversations();
+              void refreshContacts();
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'profile_update_events',
+          },
+          (payload) => {
+            const row = (payload.new || payload.old) as { user_id?: string };
+            if (!row?.user_id) return;
+            setProfileSyncVersion((prev) => prev + 1);
+            if (row.user_id === initialUser.id) {
+              void refreshProfile();
+              return;
+            }
+            if (peerUserIdsRef.current.has(row.user_id)) {
+              void refreshConversations();
+              void refreshContacts();
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'message_reactions',
+          },
+          (payload) => {
+            const row = (payload.new || payload.old) as {
+              message_id?: string;
+            };
+            const currentConvId = activeViewRef.current.selectedConversationId;
+            if (!row?.message_id || !currentConvId) return;
+            emitMessageEvent({
+              type: 'REACTION_UPDATE',
+              row: {
+                id: row.message_id,
+                conversation_id: currentConvId,
+                sender_id: '',
+                kind: 'text',
+                body: null,
+                client_nonce: null,
+                created_at: new Date().toISOString(),
+                edited_at: null,
+                deleted_at: null,
+              },
+            });
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'conversation_topics',
+          },
+          () => {
+            setSyncVersion((prev) => prev + 1);
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'conversations',
+          },
+          () => {
+            void refreshConversations();
+          },
+        );
+
+      userChannel = nextUserChannel;
+      nextUserChannel.subscribe((status) => {
+        if (cancelled || userChannel !== nextUserChannel) return;
+        if (status === 'SUBSCRIBED') {
+          reconnectAttempt = 0;
+          if (reconnectTimer !== null) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          setRealtimeState(
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'offline'
+              : 'connected',
+          );
+          if (hasConnectedOnce) {
+            triggerCatchUpSync();
+          }
+          hasConnectedOnce = true;
+        } else if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
+          scheduleReconnect();
+        }
+      });
+
+      const nextPresenceChannel = supabase.channel(
+        REALTIME_CHANNELS.presenceGlobal(),
+        {
+          config: {
+            presence: {
+              key: initialUser.id,
+            },
+          },
+        },
+      );
+
+      presenceChannel = nextPresenceChannel;
+      nextPresenceChannel
+        .on('presence', { event: 'sync' }, syncPresenceState)
+        .on('presence', { event: 'join' }, syncPresenceState)
+        .on('presence', { event: 'leave' }, syncPresenceState)
+        .subscribe((status) => {
+          if (cancelled || presenceChannel !== nextPresenceChannel) return;
+          if (status === 'SUBSCRIBED' && onlineVisibilityRef.current !== 'nobody') {
+            void nextPresenceChannel.track({
+              user_id: initialUser.id,
+              online_at: new Date().toISOString(),
+            });
+          }
+        });
+    };
+
+    const handleOnline = () => {
+      if (cancelled) return;
+      reconnectAttempt = 0;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      triggerCatchUpSync();
+      void connectRealtime();
+    };
+
+    const handleOffline = () => {
+      if (cancelled) return;
+      setRealtimeState('offline');
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      void syncSupabaseRealtimeAuth(supabase);
+      triggerCatchUpSync();
+      if (!userChannel || userChannel.state !== 'joined') {
+        void connectRealtime();
+      } else if (presenceChannel?.state === 'joined') {
+        void presenceChannel.track({
+          user_id: initialUser.id,
+          online_at: new Date().toISOString(),
+        });
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    void connectRealtime();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      void cleanupChannels();
+    };
+  }, [
+    initialUser.id,
+    refreshBlocks,
+    refreshContacts,
+    refreshConversations,
+    refreshNotifications,
+    refreshProfile,
+  ]);
+
+  useEffect(() => {
+    const cleaned = newChatQuery.trim().replace(/^@+/, '');
+    if (!newChatOpen || cleaned.length < 2) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setNewChatSearching(true);
+      try {
+        const res = await searchUsersApi(cleaned, 12, controller.signal);
+        if (res.ok) setNewChatResults(res.data);
+        else setNewChatResults([]);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setNewChatResults([]);
+      } finally {
+        setNewChatSearching(false);
+      }
+    }, 280);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [newChatOpen, newChatQuery]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === '/' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey
+      ) {
+        const activeTag = document.activeElement?.tagName;
+        if (
+          activeTag !== 'INPUT' &&
+          activeTag !== 'TEXTAREA' &&
+          !newChatOpen &&
+          !profileModalUserId
+        ) {
+          event.preventDefault();
+          setMobilePane('list');
+          searchInputRef.current?.focus();
+        }
+      } else if (
+        event.key === 'Escape' &&
+        inspectorOpen &&
+        !newChatOpen &&
+        !profileModalUserId
+      ) {
+        setInspectorOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [inspectorOpen, newChatOpen, profileModalUserId]);
+
+  const handleToggleTheme = useCallback(() => {
+    toggleTwoStateColorScheme();
+  }, []);
+
+  const handleSelectTheme = useCallback((pref: ThemePreference) => {
+    applyColorSchemePreference(pref);
+  }, []);
+
+  const handleSelectSection = useCallback(
+    (section: NavSection) => {
+      setActiveSection(section);
+      if (section !== 'chats') {
+        setMobilePane('workspace');
+      }
+      if (section === 'contacts') {
+        void refreshContacts();
+      } else if (section === 'notifications') {
+        void refreshNotifications();
+      }
+    },
+    [refreshContacts, refreshNotifications],
+  );
+
+  const handleSelectConversation = useCallback((conversationId: string) => {
+    setSelectedConversationId(conversationId);
+    setActiveSection('chats');
+    setMobilePane('workspace');
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === conversationId && c.unreadCount > 0
+          ? { ...c, unreadCount: 0 }
+          : c,
+      ),
+    );
+  }, []);
+
+  const handleConversationRead = useCallback(
+    (conversationId: string, readUntil?: string) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId && c.unreadCount > 0
+            ? { ...c, unreadCount: 0 }
+            : c,
+        ),
+      );
+
+      if (readUntil) {
+        const lastSent = lastSentReadUntilRef.current.get(conversationId);
+        const nextMs = Date.parse(readUntil);
+        const lastMs = lastSent ? Date.parse(lastSent) : 0;
+        if (lastSent && Number.isFinite(nextMs) && nextMs <= lastMs) {
+          return;
+        }
+        lastSentReadUntilRef.current.set(conversationId, readUntil);
+      } else if (lastSentReadUntilRef.current.has(conversationId)) {
+        return;
+      }
+
+      void markConversationReadApi(conversationId, readUntil).catch(() => {
+        // Transient mark-read failure will retry on next message or sync.
+      });
+    },
+    [],
+  );
+
+  const handleStartDirectChat = useCallback(
+    async (targetUserId: string): Promise<UiActionResult> => {
+      try {
+        const res = await openDirectConversationApi(targetUserId);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: translateApiError(locale, res.error.code, res.error.message),
+          };
+        }
+
+        setConversations((prev) => {
+          const filtered = prev.filter((c) => c.id !== res.data.id);
+          return sortByRecent([res.data, ...filtered]);
+        });
+        setSelectedConversationId(res.data.id);
+        setActiveSection('chats');
+        setMobilePane('workspace');
+        setSearchQuery('');
+        setNewChatOpen(false);
+        setNewChatError(null);
+        setProfileModalUserId(null);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: t.apiErrors.fallback };
+      }
+    },
+    [locale, t.apiErrors.fallback],
+  );
+
+  const handleNewChatSelect = useCallback(
+    async (targetUserId: string) => {
+      if (openingNewChatUserId) return;
+      setOpeningNewChatUserId(targetUserId);
+      setNewChatError(null);
+      try {
+        const result = await handleStartDirectChat(targetUserId);
+        if (!result.ok) {
+          setNewChatError(result.error);
+        }
+      } finally {
+        setOpeningNewChatUserId(null);
+      }
+    },
+    [handleStartDirectChat, openingNewChatUserId],
+  );
+
+  const handleConversationActivity = useCallback(
+    (
+      conversationId: string,
+      preview: string,
+      senderId: string,
+      createdAt: string,
+    ) => {
+      setConversations((prev) =>
+        sortByRecent(
+          prev.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  lastMessagePreview: preview.slice(0, 140),
+                  lastMessageSenderId: senderId,
+                  lastMessageAt: createdAt,
+                }
+              : c,
+          ),
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleAddContact = useCallback(
+    async (contactUserId: string): Promise<UiActionResult> => {
+      try {
+        const res = await addContactApi(contactUserId);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: translateApiError(locale, res.error.code, res.error.message),
+          };
+        }
+        setContacts((prev) => {
+          const without = prev.filter((c) => c.contactUserId !== contactUserId);
+          return [res.data, ...without];
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: t.apiErrors.fallback };
+      }
+    },
+    [locale, t.apiErrors.fallback],
+  );
+
+  const handleRemoveContact = useCallback(
+    async (contactUserId: string): Promise<UiActionResult> => {
+      try {
+        const res = await removeContactApi(contactUserId);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: translateApiError(locale, res.error.code, res.error.message),
+          };
+        }
+        setContacts((prev) =>
+          prev.filter((c) => c.contactUserId !== contactUserId),
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: t.apiErrors.fallback };
+      }
+    },
+    [locale, t.apiErrors.fallback],
+  );
+
+  const handleToggleContact = useCallback(
+    async (
+      targetUserId: string,
+      currentlyContact: boolean,
+    ): Promise<UiActionResult> => {
+      return currentlyContact
+        ? handleRemoveContact(targetUserId)
+        : handleAddContact(targetUserId);
+    },
+    [handleAddContact, handleRemoveContact],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await logoutAccount();
+    router.replace('/auth/login');
+  }, [router]);
+
+  const handleAccountDeleted = useCallback(() => {
+    router.replace('/auth/login');
+  }, [router]);
+
+  const handleConversationPinnedMessage = useCallback(
+    (conversationId: string, pinnedMessageId: string | null) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                pinnedMessageId,
+                pinnedAt: pinnedMessageId ? new Date().toISOString() : null,
+              }
+            : c,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleToggleChatMute = useCallback(
+    async (conversationId: string, currentlyMuted: boolean) => {
+      const nextMuted = !currentlyMuted;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId ? { ...c, isMuted: nextMuted } : c,
+        ),
+      );
+      const res = await updateConversationPreferencesApi(conversationId, {
+        isMuted: nextMuted,
+      });
+      if (!res.ok) {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId ? { ...c, isMuted: currentlyMuted } : c,
+          ),
+        );
+      }
+    },
+    [],
+  );
+
+  const handleToggleChatPin = useCallback(
+    async (conversationId: string, currentlyPinned: boolean) => {
+      const nextPinned = !currentlyPinned;
+      setConversations((prev) =>
+        sortByRecent(
+          prev.map((c) =>
+            c.id === conversationId ? { ...c, isPinned: nextPinned } : c,
+          ),
+        ),
+      );
+      const res = await updateConversationPreferencesApi(conversationId, {
+        isPinned: nextPinned,
+      });
+      if (!res.ok) {
+        setConversations((prev) =>
+          sortByRecent(
+            prev.map((c) =>
+              c.id === conversationId ? { ...c, isPinned: currentlyPinned } : c,
+            ),
+          ),
+        );
+      }
+    },
+    [],
+  );
+
+  const handleToggleBlock = useCallback(
+    async (
+      targetUserId: string,
+      currentlyBlocked: boolean,
+    ): Promise<UiActionResult> => {
+      try {
+        if (currentlyBlocked) {
+          const res = await unblockUserApi(targetUserId);
+          if (!res.ok) {
+            return {
+              ok: false,
+              error: translateApiError(locale, res.error.code, res.error.message),
+            };
+          }
+          setBlockedUsers((prev) =>
+            prev.filter((b) => b.blockedUserId !== targetUserId),
+          );
+          return { ok: true };
+        }
+        const res = await blockUserApi(targetUserId);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: translateApiError(locale, res.error.code, res.error.message),
+          };
+        }
+        void refreshBlocks();
+        return { ok: true };
+      } catch {
+        return { ok: false, error: t.apiErrors.fallback };
+      }
+    },
+    [locale, refreshBlocks, t.apiErrors.fallback],
+  );
+
+  const handleUnblockUserFromSettings = useCallback(
+    async (userId: string) => {
+      const res = await unblockUserApi(userId);
+      if (res.ok) {
+        setBlockedUsers((prev) =>
+          prev.filter((b) => b.blockedUserId !== userId),
+        );
+      }
+    },
+    [],
+  );
+
+  const handleMarkNotificationsRead = useCallback(async () => {
+    const res = await markNotificationsReadApi();
+    if (res.ok) {
+      const readAt = new Date().toISOString();
+      setNotifications((prev) =>
+        prev.map((n) => (n.isRead ? n : { ...n, isRead: true, readAt })),
+      );
+    }
+  }, []);
+
+  const handleUpdateNotificationPrefs = useCallback(
+    async (patch: Partial<NotificationPreferencesDto>) => {
+      setNotificationPrefs((prev) => ({ ...prev, ...patch }));
+      const res = await updateNotificationPreferencesApi(patch);
+      if (res.ok) {
+        setNotificationPrefs(res.data);
+      }
+    },
+    [],
+  );
+
+  const handleSavePushSubscription = useCallback(
+    async (sub: { endpoint: string; p256dh: string; auth: string }) => {
+      const res = await savePushSubscriptionApi(sub);
+      if (res.ok) {
+        setNotificationPrefs((prev) => ({ ...prev, pushEnabled: true }));
+      }
+    },
+    [],
+  );
+
+  const activeConversation =
+    conversations.find((c) => c.id === selectedConversationId) ?? null;
+
+  const totalUnread = conversations.reduce(
+    (sum, item) => sum + (item.unreadCount || 0),
+    0,
+  );
+  const unreadNotificationsCount = notifications.reduce(
+    (sum, item) => sum + (item.isRead ? 0 : 1),
+    0,
+  );
+  const blockedUserIdSet = new Set(blockedUsers.map((b) => b.blockedUserId));
+
+  const activeConversationTitle = activeConversation
+    ? activeConversation.peer?.displayName ||
+      (activeConversation.title === 'Direct Conversation'
+        ? t.chat.directFallbackTitle
+        : activeConversation.title)
+    : null;
+
+  const sectionTitle =
+    activeSection === 'chats' && activeConversationTitle
+      ? activeConversationTitle
+      : activeSection === 'chats'
+        ? t.chat.welcomeTitle
+        : activeSection === 'contacts'
+          ? t.contacts.title
+          : activeSection === 'notifications'
+            ? t.notifications.title
+            : t.settings.title;
+
+  return (
+    <div className="musey-theme-transition flex h-[100dvh] w-full overflow-hidden bg-[var(--musey-bg-canvas)] text-[var(--musey-text-primary)]">
+      <NavRail
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={handleToggleTheme}
+        displayName={profile?.displayName}
+        username={profile?.username}
+        avatarUrl={profile?.avatarUrl}
+        totalUnread={totalUnread}
+        unreadNotifications={unreadNotificationsCount}
+      />
+
+      <div className="flex min-w-0 flex-1 pb-16 md:pb-0">
+        <ConversationSidebar
+          visibleOnMobile={mobilePane === 'list'}
+          activeSection={activeSection}
+          currentUserId={initialUser.id}
+          conversations={conversations}
+          selectedConversationId={selectedConversationId}
+          onlineUserIds={onlineUserIds}
+          onSelectConversation={handleSelectConversation}
+          onStartDirectChat={handleStartDirectChat}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          activeFilter={activeFilter}
+          onFilterChange={setActiveFilter}
+          onOpenNewConversation={() => {
+            setNewChatQuery('');
+            setNewChatResults([]);
+            setNewChatError(null);
+            setNewChatOpen(true);
+            void refreshContacts();
+          }}
+          onOpenCreateCommunity={(mode) => {
+            setCreateCommunityMode(mode);
+            void refreshContacts();
+          }}
+          onCommunityJoined={(conv) => {
+            setConversations((prev) =>
+              sortByRecent([
+                conv,
+                ...prev.filter((item) => item.id !== conv.id),
+              ]),
+            );
+            setActiveSection('chats');
+            setSelectedConversationId(conv.id);
+            setMobilePane('workspace');
+          }}
+          onOpenSection={setActiveSection}
+          onOpenWorkspaceMobile={() => setMobilePane('workspace')}
+          searchInputRef={searchInputRef}
+        />
+
+        <main
+          className={`musey-theme-transition min-w-0 flex-1 flex-col bg-[var(--musey-bg-canvas)] ${
+            mobilePane === 'workspace' ? 'flex' : 'hidden md:flex'
+          }`}
+        >
+          <header className="musey-theme-transition flex h-15 shrink-0 items-center justify-between gap-3 border-b border-[var(--musey-border)] bg-[var(--musey-bg-surface)] px-4 sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMobilePane('list')}
+                aria-label={t.chat.backToConversations}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
+              >
+                <ArrowLeft className="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+
+              {activeSection === 'chats' && activeConversation?.peer ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProfileModalUserId(activeConversation.peer!.id)
+                  }
+                  className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <UserAvatar
+                    name={activeConversation.title}
+                    avatarUrl={activeConversation.avatarUrl}
+                    size="sm"
+                    isOnline={onlineUserIds.has(activeConversation.peer.id)}
+                  />
+                  <div className="min-w-0">
+                    <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--musey-text-primary)] sm:text-base">
+                      {activeConversation.title}
+                    </h1>
+                    {activeConversation.handle ? (
+                      <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
+                        @{activeConversation.handle}
+                      </p>
+                    ) : null}
+                  </div>
+                </button>
+              ) : activeSection === 'chats' && activeConversation ? (
+                <button
+                  type="button"
+                  onClick={() => setManageCommunityOpen(true)}
+                  className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <UserAvatar
+                    name={activeConversation.title}
+                    avatarUrl={activeConversation.avatarUrl}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <h1 className="flex items-center gap-1.5 truncate text-sm font-semibold tracking-tight text-[var(--musey-text-primary)] sm:text-base">
+                      {activeConversation.type === 'channel' ? (
+                        <Megaphone className="h-4 w-4 shrink-0 text-[var(--musey-accent)]" />
+                      ) : (
+                        <Users className="h-4 w-4 shrink-0 text-[var(--musey-accent)]" />
+                      )}
+                      <span className="truncate">{activeConversation.title}</span>
+                    </h1>
+                    <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
+                      {activeConversation.handle ? `@${activeConversation.handle} · ` : ''}
+                      {activeConversation.memberCount ?? 0}
+                    </p>
+                  </div>
+                </button>
+              ) : (
+                <div className="min-w-0">
+                  <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--musey-text-primary)] sm:text-base">
+                    {sectionTitle}
+                  </h1>
+                  <div className="flex items-center gap-2 text-xs text-[var(--musey-text-muted)]">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-[var(--musey-teal)]"
+                    />
+                    <span className="truncate">
+                      {profile ? `@${profile.username}` : initialUser.email}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {activeSection === 'chats' && activeConversation ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleToggleChatPin(
+                        activeConversation.id,
+                        Boolean(activeConversation.isPinned),
+                      )
+                    }
+                    title={
+                      activeConversation.isPinned
+                        ? t.chat.unpinChat
+                        : t.chat.pinChat
+                    }
+                    aria-label={
+                      activeConversation.isPinned
+                        ? t.chat.unpinChat
+                        : t.chat.pinChat
+                    }
+                    className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                      activeConversation.isPinned
+                        ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                    }`}
+                  >
+                    {activeConversation.isPinned ? (
+                      <PinOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Pin className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleToggleChatMute(
+                        activeConversation.id,
+                        Boolean(activeConversation.isMuted),
+                      )
+                    }
+                    title={
+                      activeConversation.isMuted
+                        ? t.chat.unmuteChat
+                        : t.chat.muteChat
+                    }
+                    aria-label={
+                      activeConversation.isMuted
+                        ? t.chat.unmuteChat
+                        : t.chat.muteChat
+                    }
+                    className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                      activeConversation.isMuted
+                        ? 'border-[var(--musey-amber)] bg-[var(--musey-amber)]/10 text-[var(--musey-amber)]'
+                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                    }`}
+                  >
+                    {activeConversation.isMuted ? (
+                      <BellOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Bell className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              ) : null}
+
+              {activeSection === 'chats' && activeConversation?.peer ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProfileModalUserId(activeConversation.peer!.id)
+                  }
+                  aria-label={t.chat.viewProfile}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                >
+                  <User className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.chat.viewProfile}</span>
+                </button>
+              ) : activeSection === 'chats' && activeConversation ? (
+                <button
+                  type="button"
+                  onClick={() => setManageCommunityOpen(true)}
+                  aria-label={t.community.manageInfoAria}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                >
+                  <Settings className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.community.infoTab}</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                aria-label={
+                  resolvedTheme === 'dark'
+                    ? t.common.switchToLight
+                    : t.common.switchToDark
+                }
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)] md:hidden"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <Sun className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Moon className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setInspectorOpen((prev) => !prev)}
+                aria-expanded={inspectorOpen}
+                aria-label={t.nav.toggleInspector}
+                className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-xs font-medium transition-colors ${
+                  inspectorOpen
+                    ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                    : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                }`}
+              >
+                <PanelRight className="h-4 w-4" aria-hidden="true" />
+                <span className="hidden sm:inline">{t.nav.inspector}</span>
+              </button>
+            </div>
+          </header>
+
+          {activeSection === 'settings' ? (
+            <div className="musey-scroll flex-1">
+              <SettingsWorkspace
+                themePreference={themePreference}
+                systemTheme={systemTheme}
+                onSelectTheme={handleSelectTheme}
+                health={health}
+                user={initialUser}
+                profile={profile}
+                blockedUsers={blockedUsers}
+                onUnblockUser={handleUnblockUserFromSettings}
+                onAccountDeleted={handleAccountDeleted}
+                onProfileUpdated={setProfile}
+                onLogout={handleLogout}
+              />
+            </div>
+          ) : null}
+
+          {activeSection === 'contacts' ? (
+            <div className="musey-scroll flex-1">
+              <ContactsWorkspace
+                contacts={contacts}
+                contactsLoading={contactsLoading}
+                contactsError={contactsError}
+                onlineUserIds={onlineUserIds}
+                onAddContact={handleAddContact}
+                onRemoveContact={handleRemoveContact}
+                onOpenChat={handleStartDirectChat}
+                onOpenProfile={setProfileModalUserId}
+              />
+            </div>
+          ) : null}
+
+          {activeSection === 'notifications' ? (
+            <div className="musey-scroll flex-1">
+              <NotificationsWorkspace
+                notifications={notifications}
+                preferences={notificationPrefs}
+                onMarkAllRead={handleMarkNotificationsRead}
+                onOpenConversation={handleSelectConversation}
+                onUpdatePreferences={handleUpdateNotificationPrefs}
+                onSavePushSubscription={handleSavePushSubscription}
+              />
+            </div>
+          ) : null}
+
+          {activeSection === 'chats' ? (
+            activeConversation ? (
+              <ChatThreadPanel
+                key={activeConversation.id}
+                conversation={activeConversation}
+                conversations={conversations}
+                currentUserId={initialUser.id}
+                realtimeState={realtimeState}
+                isPeerOnline={Boolean(
+                  activeConversation.peer &&
+                    onlineUserIds.has(activeConversation.peer.id),
+                )}
+                syncVersion={syncVersion}
+                subscribeToMessages={subscribeToMessages}
+                onConversationActivity={handleConversationActivity}
+                onConversationRead={handleConversationRead}
+                onConversationPinnedMessage={handleConversationPinnedMessage}
+                onOpenComments={(post) => setCommentsPost(post)}
+              />
+            ) : (
+              <div className="musey-scroll flex flex-1 flex-col items-center justify-center p-6">
+                <div className="w-full max-w-xl rounded-3xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-6 shadow-sm sm:p-8">
+                  <div className="flex flex-col items-center text-center">
+                    <MuseyLogo decorative className="h-14 w-14" />
+                    <span className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] px-3 py-1 font-mono text-[11px] font-medium text-[var(--musey-teal)]">
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--musey-teal)]"
+                      />
+                      {t.chat.welcomeBadgePrefix} ·{' '}
+                      {profile ? `@${profile.username}` : initialUser.email}
+                    </span>
+                    <h2 className="mt-4 text-xl font-bold tracking-tight text-[var(--musey-text-primary)] sm:text-2xl">
+                      {t.chat.welcomeHeadline}
+                    </h2>
+                    <p className="mt-2 max-w-[46ch] text-sm leading-relaxed text-[var(--musey-text-secondary)]">
+                      {t.chat.welcomeDescription}
+                    </p>
+                  </div>
+
+                  <div className="mt-6 grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-3.5">
+                      <Shield
+                        className="h-4 w-4 text-[var(--musey-accent)]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="mt-2 text-xs font-semibold text-[var(--musey-text-primary)]">
+                        {t.chat.welcomeCardSecurityTitle}
+                      </h3>
+                      <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+                        {t.chat.welcomeCardSecurityDesc}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-3.5">
+                      <Smartphone
+                        className="h-4 w-4 text-[var(--musey-teal)]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="mt-2 text-xs font-semibold text-[var(--musey-text-primary)]">
+                        {t.chat.welcomeCardContractsTitle}
+                      </h3>
+                      <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+                        {t.chat.welcomeCardContractsDesc}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-3.5">
+                      <Zap
+                        className="h-4 w-4 text-[var(--musey-amber)]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="mt-2 text-xs font-semibold text-[var(--musey-text-primary)]">
+                        {t.chat.welcomeCardRealtimeTitle}
+                      </h3>
+                      <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+                        {t.chat.welcomeCardRealtimeDesc}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSection('contacts')}
+                      className="inline-flex h-10 items-center justify-center rounded-xl bg-[var(--musey-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--musey-accent-hover)]"
+                    >
+                      {t.chat.openContactsBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSection('settings')}
+                      className="inline-flex h-10 items-center justify-center rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                    >
+                      {t.chat.openSettingsBtn}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          ) : null}
+        </main>
+
+        <InspectorDrawer
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          health={health}
+          stages={stages}
+        />
+      </div>
+
+      <ModalDialog
+        open={newChatOpen}
+        onClose={() => {
+          setNewChatOpen(false);
+          setNewChatError(null);
+        }}
+        title={t.newChatModal.title}
+        subtitle={t.newChatModal.subtitle}
+        closeLabel={t.common.close}
+      >
+        <div className="space-y-4">
+          {newChatError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--musey-danger)] bg-[var(--musey-danger-soft)] px-3 py-2.5 text-xs font-medium text-[var(--musey-danger)]"
+            >
+              {newChatError}
+            </div>
+          ) : null}
+
+          <div className="relative flex items-center">
+            <label htmlFor={modalSearchId} className="visually-hidden">
+              {t.newChatModal.searchPlaceholder}
+            </label>
+            <Search
+              className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--musey-text-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              id={modalSearchId}
+              type="search"
+              autoFocus
+              value={newChatQuery}
+              onChange={(e) => {
+                const val = e.target.value;
+                setNewChatQuery(val);
+                if (val.trim().replace(/^@+/, '').length < 2) {
+                  setNewChatResults([]);
+                }
+              }}
+              placeholder={t.newChatModal.searchPlaceholder}
+              autoComplete="off"
+              spellCheck={false}
+              className="musey-input w-full rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] pr-9 pl-9 text-sm text-[var(--musey-text-primary)] placeholder:text-[var(--musey-text-muted)] focus:border-[var(--musey-accent)]"
+            />
+            {newChatSearching ? (
+              <Loader2
+                className="absolute right-3 h-4 w-4 animate-spin text-[var(--musey-accent)]"
+                aria-hidden="true"
+              />
+            ) : null}
+          </div>
+
+          {newChatQuery.trim().replace(/^@+/, '').length >= 2 ? (
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold tracking-wide text-[var(--musey-text-muted)] uppercase">
+                {t.newChatModal.resultsHeading}
+              </p>
+              {!newChatSearching && newChatResults.length === 0 ? (
+                <p className="py-3 text-center text-xs text-[var(--musey-text-muted)]">
+                  {t.newChatModal.noResults}
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {newChatResults.map((person) => (
+                    <li key={person.id}>
+                      <button
+                        type="button"
+                        disabled={Boolean(openingNewChatUserId)}
+                        onClick={() => void handleNewChatSelect(person.id)}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-2.5 text-left hover:border-[var(--musey-accent)] disabled:opacity-60"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <UserAvatar
+                            name={person.displayName}
+                            avatarUrl={person.avatarUrl}
+                            size="sm"
+                            isOnline={onlineUserIds.has(person.id)}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                              {person.displayName}
+                            </p>
+                            <p className="truncate font-mono text-xs text-[var(--musey-accent)]">
+                              @{person.username}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--musey-accent)] px-2.5 py-1.5 text-xs font-semibold text-white">
+                          {openingNewChatUserId === person.id ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <MessageSquare
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          )}
+                          {t.newChatModal.startChat}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-[var(--musey-text-muted)]">
+                {t.newChatModal.typeToSearch}
+              </p>
+              {contacts.length > 0 ? (
+                <div className="space-y-2 pt-2">
+                  <p className="text-[11px] font-semibold tracking-wide text-[var(--musey-text-muted)] uppercase">
+                    {t.newChatModal.contactsHeading}
+                  </p>
+                  <ul className="space-y-1.5">
+                    {contacts.map((contact) => (
+                      <li key={contact.contactUserId}>
+                        <button
+                          type="button"
+                          disabled={Boolean(openingNewChatUserId)}
+                          onClick={() =>
+                            void handleNewChatSelect(contact.contactUserId)
+                          }
+                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-2.5 text-left hover:border-[var(--musey-accent)] disabled:opacity-60"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <UserAvatar
+                              name={contact.user.displayName}
+                              avatarUrl={contact.user.avatarUrl}
+                              size="sm"
+                              isOnline={onlineUserIds.has(contact.contactUserId)}
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                                {contact.user.displayName}
+                              </p>
+                              <p className="truncate font-mono text-xs text-[var(--musey-accent)]">
+                                @{contact.user.username}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--musey-accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--musey-accent)]">
+                            <MessageSquare
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            {t.newChatModal.startChat}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </ModalDialog>
+
+      <UserProfileModal
+        userId={profileModalUserId}
+        isOnline={Boolean(
+          profileModalUserId && onlineUserIds.has(profileModalUserId),
+        )}
+        isBlocked={Boolean(
+          profileModalUserId && blockedUserIdSet.has(profileModalUserId),
+        )}
+        refreshVersion={profileSyncVersion}
+        onClose={() => setProfileModalUserId(null)}
+        onStartChat={handleStartDirectChat}
+        onToggleContact={handleToggleContact}
+        onToggleBlock={handleToggleBlock}
+      />
+
+      {createCommunityMode ? (
+        <CreateCommunityModal
+          key={createCommunityMode}
+          open={Boolean(createCommunityMode)}
+          initialMode={createCommunityMode}
+          contacts={contacts}
+          onClose={() => setCreateCommunityMode(null)}
+          onSuccess={(conv) => {
+            setConversations((prev) =>
+              sortByRecent([
+                conv,
+                ...prev.filter((item) => item.id !== conv.id),
+              ]),
+            );
+            setActiveSection('chats');
+            setSelectedConversationId(conv.id);
+            setMobilePane('workspace');
+          }}
+        />
+      ) : null}
+
+      {manageCommunityOpen &&
+      activeConversation &&
+      activeConversation.type !== 'direct' ? (
+        <CommunityManageModal
+          open={manageCommunityOpen}
+          conversation={activeConversation}
+          allConversations={conversations}
+          contacts={contacts}
+          currentUserId={initialUser.id}
+          onClose={() => setManageCommunityOpen(false)}
+          onRefresh={refreshConversations}
+          onLeftConversation={(leftId) => {
+            setManageCommunityOpen(false);
+            setConversations((prev) => prev.filter((item) => item.id !== leftId));
+            setSelectedConversationId((prev) => (prev === leftId ? null : prev));
+          }}
+        />
+      ) : null}
+
+      {commentsPost && activeConversation?.linkedDiscussionGroupId ? (
+        <ChannelCommentsModal
+          open={Boolean(commentsPost)}
+          channelPost={commentsPost}
+          discussionGroupId={activeConversation.linkedDiscussionGroupId}
+          onClose={() => setCommentsPost(null)}
+          onCommentAdded={() => setSyncVersion((prev) => prev + 1)}
+        />
+      ) : null}
+    </div>
+  );
+}
