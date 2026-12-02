@@ -16,14 +16,13 @@ interface AvatarCropModalProps {
   imageSrc: string | null;
   displayName: string;
   username?: string;
+  shape?: 'circle' | 'banner';
   saving: boolean;
   error: string | null;
   onCancel: () => void;
   onSave: (croppedFile: File) => Promise<void>;
 }
 
-const CROP_VIEWPORT_PX = 256;
-const OUTPUT_SIZE_PX = 512;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3.5;
 
@@ -32,20 +31,39 @@ interface ImageDims {
   height: number;
 }
 
+function getViewportGeometry(shape: 'circle' | 'banner') {
+  if (shape === 'banner') {
+    return {
+      viewportW: 288,
+      viewportH: 120,
+      outputW: 960,
+      outputH: 400,
+    };
+  }
+  return {
+    viewportW: 256,
+    viewportH: 256,
+    outputW: 512,
+    outputH: 512,
+  };
+}
+
 function clampOffset(
   offsetX: number,
   offsetY: number,
   dims: ImageDims,
   zoom: number,
+  viewportW: number,
+  viewportH: number,
 ): { x: number; y: number } {
   const baseScale = Math.max(
-    CROP_VIEWPORT_PX / dims.width,
-    CROP_VIEWPORT_PX / dims.height,
+    viewportW / dims.width,
+    viewportH / dims.height,
   );
   const renderedWidth = dims.width * baseScale * zoom;
   const renderedHeight = dims.height * baseScale * zoom;
-  const maxOffsetX = Math.max(0, (renderedWidth - CROP_VIEWPORT_PX) / 2);
-  const maxOffsetY = Math.max(0, (renderedHeight - CROP_VIEWPORT_PX) / 2);
+  const maxOffsetX = Math.max(0, (renderedWidth - viewportW) / 2);
+  const maxOffsetY = Math.max(0, (renderedHeight - viewportH) / 2);
 
   return {
     x: Math.min(maxOffsetX, Math.max(-maxOffsetX, offsetX)),
@@ -57,14 +75,23 @@ function AvatarCropEditor({
   imageSrc,
   displayName,
   username,
+  shape = 'circle',
   saving,
   error,
   onCancel,
   onSave,
 }: Omit<AvatarCropModalProps, 'imageSrc'> & { imageSrc: string }) {
   const { t } = useI18n();
+  const { viewportW, viewportH, outputW, outputH } = getViewportGeometry(shape);
   const imgRef = useRef<HTMLImageElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map(),
+  );
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+  } | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -81,7 +108,8 @@ function AvatarCropEditor({
   const drawCanvas = useCallback(
     (
       canvas: HTMLCanvasElement,
-      targetSize: number,
+      targetW: number,
+      targetH: number,
       currentDims: ImageDims,
       currentZoom: number,
       currentOffset: { x: number; y: number },
@@ -92,33 +120,38 @@ function AvatarCropEditor({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      canvas.width = targetSize;
-      canvas.height = targetSize;
-      ctx.clearRect(0, 0, targetSize, targetSize);
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.clearRect(0, 0, targetW, targetH);
 
-      const ratio = targetSize / CROP_VIEWPORT_PX;
+      const ratioX = targetW / viewportW;
+      const ratioY = targetH / viewportH;
       const baseScale = Math.max(
-        CROP_VIEWPORT_PX / currentDims.width,
-        CROP_VIEWPORT_PX / currentDims.height,
+        viewportW / currentDims.width,
+        viewportH / currentDims.height,
       );
-      const drawW = currentDims.width * baseScale * currentZoom * ratio;
-      const drawH = currentDims.height * baseScale * currentZoom * ratio;
-      const drawX = targetSize / 2 - drawW / 2 + currentOffset.x * ratio;
-      const drawY = targetSize / 2 - drawH / 2 + currentOffset.y * ratio;
+      const drawW = currentDims.width * baseScale * currentZoom * ratioX;
+      const drawH = currentDims.height * baseScale * currentZoom * ratioY;
+      const drawX = targetW / 2 - drawW / 2 + currentOffset.x * ratioX;
+      const drawY = targetH / 2 - drawH / 2 + currentOffset.y * ratioY;
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
     },
-    [],
+    [viewportH, viewportW],
   );
 
-  // Sync live multi-size circular preview canvas whenever crop geometry changes
+  // Sync live multi-size preview canvas whenever crop geometry changes
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas || !dims) return;
-    drawCanvas(canvas, 128, dims, zoom, offset);
-  }, [dims, drawCanvas, offset, zoom]);
+    if (shape === 'banner') {
+      drawCanvas(canvas, 192, 80, dims, zoom, offset);
+    } else {
+      drawCanvas(canvas, 128, 128, dims, zoom, offset);
+    }
+  }, [dims, drawCanvas, offset, shape, zoom]);
 
   const handleImageLoaded = () => {
     const img = imgRef.current;
@@ -132,13 +165,32 @@ function AvatarCropEditor({
     const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoomRaw));
     setZoom(nextZoom);
     if (dims) {
-      setOffset((prev) => clampOffset(prev.x, prev.y, dims, nextZoom));
+      setOffset((prev) =>
+        clampOffset(prev.x, prev.y, dims, nextZoom, viewportW, viewportH),
+      );
     }
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!dims || saving) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    activePointersRef.current.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStateRef.current = {
+        startDist: Math.max(1, dist),
+        startZoom: zoom,
+      };
+      dragStateRef.current = null;
+      return;
+    }
+
+    pinchStateRef.current = null;
     dragStateRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -149,20 +201,61 @@ function AvatarCropEditor({
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!dims) return;
+    if (activePointersRef.current.has(event.pointerId)) {
+      activePointersRef.current.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+    }
+
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scaleFactor = dist / pinchStateRef.current.startDist;
+      applyZoom(pinchStateRef.current.startZoom * scaleFactor);
+      return;
+    }
+
     const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || !dims) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
-    setOffset(clampOffset(drag.origX + dx, drag.origY + dy, dims, zoom));
+    setOffset(
+      clampOffset(
+        drag.origX + dx,
+        drag.origY + dy,
+        dims,
+        zoom,
+        viewportW,
+        viewportH,
+      ),
+    );
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
     const drag = dragStateRef.current;
     if (drag && drag.pointerId === event.pointerId) {
       dragStateRef.current = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
+    }
+    if (activePointersRef.current.size === 1) {
+      const [remainingId, remainingPt] = Array.from(
+        activePointersRef.current.entries(),
+      )[0];
+      dragStateRef.current = {
+        pointerId: remainingId,
+        startX: remainingPt.x,
+        startY: remainingPt.y,
+        origX: offset.x,
+        origY: offset.y,
+      };
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
     }
   };
 
@@ -177,16 +270,24 @@ function AvatarCropEditor({
     const step = 10;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      setOffset((prev) => clampOffset(prev.x - step, prev.y, dims, zoom));
+      setOffset((prev) =>
+        clampOffset(prev.x - step, prev.y, dims, zoom, viewportW, viewportH),
+      );
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      setOffset((prev) => clampOffset(prev.x + step, prev.y, dims, zoom));
+      setOffset((prev) =>
+        clampOffset(prev.x + step, prev.y, dims, zoom, viewportW, viewportH),
+      );
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setOffset((prev) => clampOffset(prev.x, prev.y - step, dims, zoom));
+      setOffset((prev) =>
+        clampOffset(prev.x, prev.y - step, dims, zoom, viewportW, viewportH),
+      );
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setOffset((prev) => clampOffset(prev.x, prev.y + step, dims, zoom));
+      setOffset((prev) =>
+        clampOffset(prev.x, prev.y + step, dims, zoom, viewportW, viewportH),
+      );
     } else if (event.key === '+' || event.key === '=') {
       event.preventDefault();
       applyZoom(zoom + 0.15);
@@ -201,7 +302,7 @@ function AvatarCropEditor({
     setLocalError(null);
 
     const exportCanvas = document.createElement('canvas');
-    drawCanvas(exportCanvas, OUTPUT_SIZE_PX, dims, zoom, offset);
+    drawCanvas(exportCanvas, outputW, outputH, dims, zoom, offset);
 
     const createBlob = (type: string, quality?: number) =>
       new Promise<Blob | null>((resolve) => {
@@ -220,18 +321,22 @@ function AvatarCropEditor({
       return;
     }
 
-    const croppedFile = new File([blob], `musey-avatar.${ext}`, {
-      type: blob.type || (ext === 'webp' ? 'image/webp' : 'image/png'),
-    });
+    const croppedFile = new File(
+      [blob],
+      shape === 'banner' ? `musey-cover.${ext}` : `musey-avatar.${ext}`,
+      {
+        type: blob.type || (ext === 'webp' ? 'image/webp' : 'image/png'),
+      },
+    );
 
     await onSave(croppedFile);
   };
 
   const baseScale = dims
-    ? Math.max(CROP_VIEWPORT_PX / dims.width, CROP_VIEWPORT_PX / dims.height)
+    ? Math.max(viewportW / dims.width, viewportH / dims.height)
     : 1;
-  const renderedWidth = dims ? dims.width * baseScale * zoom : CROP_VIEWPORT_PX;
-  const renderedHeight = dims ? dims.height * baseScale * zoom : CROP_VIEWPORT_PX;
+  const renderedWidth = dims ? dims.width * baseScale * zoom : viewportW;
+  const renderedHeight = dims ? dims.height * baseScale * zoom : viewportH;
 
   const displayedError = localError || error;
 
@@ -259,7 +364,7 @@ function AvatarCropEditor({
             onPointerCancel={handlePointerUp}
             onWheel={handleWheel}
             onKeyDown={handleKeyDown}
-            style={{ width: CROP_VIEWPORT_PX, height: CROP_VIEWPORT_PX }}
+            style={{ width: viewportW, height: viewportH }}
             className="relative cursor-grab touch-none overflow-hidden rounded-2xl border border-[var(--musey-border-strong)] bg-black/85 select-none active:cursor-grabbing"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -274,8 +379,8 @@ function AvatarCropEditor({
                   ? {
                       width: renderedWidth,
                       height: renderedHeight,
-                      left: CROP_VIEWPORT_PX / 2 - renderedWidth / 2 + offset.x,
-                      top: CROP_VIEWPORT_PX / 2 - renderedHeight / 2 + offset.y,
+                      left: viewportW / 2 - renderedWidth / 2 + offset.x,
+                      top: viewportH / 2 - renderedHeight / 2 + offset.y,
                     }
                   : undefined
               }
@@ -284,15 +389,23 @@ function AvatarCropEditor({
               }`}
             />
 
-            {/* Circular cutout mask */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full ring-[999px] ring-black/60"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full border-2 border-white/85 shadow-inner"
-            />
+            {shape === 'circle' ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full ring-[999px] ring-black/60"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full border-2 border-white/85 shadow-inner"
+                />
+              </>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-white/85 shadow-inner"
+              />
+            )}
           </div>
 
           <p className="max-w-[260px] text-center text-[11px] text-[var(--musey-text-muted)]">
@@ -306,7 +419,13 @@ function AvatarCropEditor({
               {t.settings.avatarCropPreviewLabel}
             </p>
             <div className="mt-3 flex items-center gap-3">
-              <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border border-[var(--musey-border-strong)] bg-[var(--musey-bg-surface)]">
+              <div
+                className={`shrink-0 overflow-hidden border border-[var(--musey-border-strong)] bg-[var(--musey-bg-surface)] ${
+                  shape === 'banner'
+                    ? 'h-12 w-28 rounded-xl'
+                    : 'h-16 w-16 rounded-full'
+                }`}
+              >
                 <canvas
                   ref={previewCanvasRef}
                   className="h-full w-full"
@@ -415,6 +534,7 @@ export function AvatarCropModal({
   imageSrc,
   displayName,
   username,
+  shape = 'circle',
   saving,
   error,
   onCancel,
@@ -432,10 +552,11 @@ export function AvatarCropModal({
     >
       {imageSrc ? (
         <AvatarCropEditor
-          key={imageSrc}
+          key={`${imageSrc}:${shape}`}
           imageSrc={imageSrc}
           displayName={displayName}
           username={username}
+          shape={shape}
           saving={saving}
           error={error}
           onCancel={onCancel}

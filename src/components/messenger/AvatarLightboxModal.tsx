@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ProfilePhotoItem } from '@/contracts';
+import { useSwipeBack } from '@/client/use-swipe-back';
 import { formatText } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 
@@ -25,6 +26,8 @@ interface AvatarLightboxModalProps {
   onMakePrimary?: (photoId: string) => Promise<void>;
   onMakeFallback?: (photoId: string) => Promise<void>;
   onDeletePhoto?: (photoId: string) => Promise<void>;
+  onMoveLeft?: (photoId: string) => Promise<void>;
+  onMoveRight?: (photoId: string) => Promise<void>;
 }
 
 export function AvatarLightboxModal({
@@ -37,6 +40,8 @@ export function AvatarLightboxModal({
   onMakePrimary,
   onMakeFallback,
   onDeletePhoto,
+  onMoveLeft,
+  onMoveRight,
 }: AvatarLightboxModalProps) {
   const { locale, t } = useI18n();
   const sessionKey = open ? `${initialIndex}:${photos.length}` : 'closed';
@@ -46,6 +51,11 @@ export function AvatarLightboxModal({
   });
   const [busyId, setBusyId] = useState<string | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+
+  const edgeSwipe = useSwipeBack({
+    enabled: open,
+    onBack: onClose,
+  });
 
   const clampedInitial = Math.min(
     Math.max(initialIndex, 0),
@@ -120,15 +130,41 @@ export function AvatarLightboxModal({
         if (e.target === e.currentTarget) onClose();
       }}
       onTouchStart={(e) => {
-        touchStartXRef.current = e.touches[0]?.clientX ?? null;
+        const clientX = e.touches[0]?.clientX;
+        if (clientX !== undefined && clientX <= 24) {
+          touchStartXRef.current = null;
+          edgeSwipe.handlers.onTouchStart(e);
+        } else {
+          touchStartXRef.current = clientX ?? null;
+        }
+      }}
+      onTouchMove={(e) => {
+        if (touchStartXRef.current === null) {
+          edgeSwipe.handlers.onTouchMove(e);
+        }
       }}
       onTouchEnd={(e) => {
-        if (touchStartXRef.current === null) return;
+        if (touchStartXRef.current === null) {
+          edgeSwipe.handlers.onTouchEnd(e);
+          return;
+        }
         const dx = (e.changedTouches[0]?.clientX ?? 0) - touchStartXRef.current;
         touchStartXRef.current = null;
         if (dx > 50) goPrev();
         else if (dx < -50) goNext();
       }}
+      onTouchCancel={() => {
+        touchStartXRef.current = null;
+        edgeSwipe.handlers.onTouchCancel();
+      }}
+      style={
+        edgeSwipe.dragX > 0
+          ? {
+              transform: `translate3d(${edgeSwipe.dragX}px, 0, 0)`,
+              transition: edgeSwipe.isDragging ? 'none' : undefined,
+            }
+          : undefined
+      }
       className="fixed inset-0 z-50 flex flex-col justify-between bg-slate-950/92 p-4 text-white backdrop-blur-2xl sm:p-6"
     >
       <div className="flex items-center justify-between gap-3 pt-safe">
@@ -248,6 +284,49 @@ export function AvatarLightboxModal({
           >
             <Shield className="h-3.5 w-3.5" />
             <span>{t.privacy.makeFallbackBtn}</span>
+          </button>
+        ) : null}
+
+        {canManage && photos.length > 1 && onMoveLeft && index > 0 ? (
+          <button
+            type="button"
+            disabled={busyId === current.id}
+            onClick={async () => {
+              setBusyId(current.id);
+              try {
+                await onMoveLeft(current.id);
+                goPrev();
+              } finally {
+                setBusyId(null);
+              }
+            }}
+            className="inline-flex h-10 items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-60"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            <span>{t.profile.movePhotoLeft}</span>
+          </button>
+        ) : null}
+
+        {canManage &&
+        photos.length > 1 &&
+        onMoveRight &&
+        index < photos.length - 1 ? (
+          <button
+            type="button"
+            disabled={busyId === current.id}
+            onClick={async () => {
+              setBusyId(current.id);
+              try {
+                await onMoveRight(current.id);
+                goNext();
+              } finally {
+                setBusyId(null);
+              }
+            }}
+            className="inline-flex h-10 items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-60"
+          >
+            <span>{t.profile.movePhotoRight}</span>
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         ) : null}
 

@@ -3,9 +3,11 @@ import { apiError, apiOk } from '@/server/http/response';
 import { verifySameOriginRequest } from '@/server/http/security';
 import {
   listOwnProfilePhotos,
+  reorderProfilePhotos,
   uploadProfileGalleryPhoto,
 } from '@/server/services/profile.service';
 import { getAuthenticatedContext } from '@/server/supabase/client';
+import { reorderProfilePhotosSchema } from '@/server/validation/auth.schemas';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,4 +67,39 @@ export async function POST(request: Request) {
     return apiError(result.code, result.message, result.details);
   }
   return apiOk(result.data, undefined, 201);
+}
+
+export async function PATCH(request: Request) {
+  const csrfError = verifySameOriginRequest(request);
+  if (csrfError) return csrfError;
+
+  const auth = await getAuthenticatedContext(request, { allowUnverified: false });
+  if (!auth) {
+    return apiError('UNAUTHORIZED', 'Authentication required.');
+  }
+
+  let json: unknown;
+  try {
+    json = await request.json();
+  } catch {
+    return apiError('BAD_REQUEST', 'Invalid JSON body.');
+  }
+
+  const parsed = reorderProfilePhotosSchema.safeParse(json);
+  if (!parsed.success) {
+    return apiError(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Invalid reorder payload.',
+    );
+  }
+
+  const result = await reorderProfilePhotos(
+    auth.supabase,
+    auth.user.id,
+    parsed.data.photoIds,
+  );
+  if (!result.ok) {
+    return apiError(result.code, result.message, result.details);
+  }
+  return apiOk(result.data);
 }

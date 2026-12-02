@@ -94,6 +94,7 @@ import { ModalDialog } from '@/components/common/ModalDialog';
 import { MessageThreadSkeleton } from '@/components/common/TgSkeleton';
 import { useToast } from '@/components/common/TgToast';
 import { UserAvatar } from '@/components/common/UserAvatar';
+import { GlobalMediaBar } from './GlobalMediaBar';
 import { MediaLightboxModal } from './MediaLightboxModal';
 import { MessageAttachmentView } from './MessageAttachmentView';
 import type { ActiveVoicePlaybackControl } from './VoiceMessagePlayer';
@@ -144,6 +145,7 @@ interface ChatThreadPanelProps {
     shouldLock: boolean,
   ) => void;
   onVideoNoteRelease?: (canceled: boolean) => void;
+  onGlobalPlaybackChange?: (control: ActiveVoicePlaybackControl | null) => void;
 }
 
 interface UiMessage extends MessageItem {
@@ -206,6 +208,14 @@ interface MessageWindowRange {
   bottomSpacerPx: number;
 }
 
+function formatVoiceTimerMs(ms: number): string {
+  const safe = Math.max(0, ms);
+  const mins = Math.floor(safe / 60_000);
+  const secs = Math.floor((safe % 60_000) / 1000);
+  const tenths = Math.floor((safe % 1000) / 100);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${tenths}`;
+}
+
 function createClientNonce(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -262,23 +272,28 @@ function downsampleWaveform(samples: number[], targetBars = 28): number[] {
   return bars;
 }
 
-function pickSupportedRecorderMime(): { mimeType: string; ext: string } {
+function pickSupportedRecorderMime(): {
+  recorderMime: string | undefined;
+  mimeType: string;
+  ext: string;
+} {
   if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'audio/webm', ext: 'webm' };
+    return { recorderMime: undefined, mimeType: 'audio/webm', ext: 'webm' };
   }
   const candidates = [
     { mime: 'audio/webm;codecs=opus', clean: 'audio/webm', ext: 'webm' },
     { mime: 'audio/webm', clean: 'audio/webm', ext: 'webm' },
+    { mime: 'audio/mp4;codecs=mp4a.40.2', clean: 'audio/mp4', ext: 'm4a' },
+    { mime: 'audio/mp4', clean: 'audio/mp4', ext: 'm4a' },
     { mime: 'audio/ogg;codecs=opus', clean: 'audio/ogg', ext: 'ogg' },
     { mime: 'audio/ogg', clean: 'audio/ogg', ext: 'ogg' },
-    { mime: 'audio/mp4', clean: 'audio/mp4', ext: 'm4a' },
   ];
   for (const item of candidates) {
     if (MediaRecorder.isTypeSupported(item.mime)) {
-      return { mimeType: item.clean, ext: item.ext };
+      return { recorderMime: item.mime, mimeType: item.clean, ext: item.ext };
     }
   }
-  return { mimeType: 'audio/webm', ext: 'webm' };
+  return { recorderMime: undefined, mimeType: 'audio/webm', ext: 'webm' };
 }
 
 function inferKindWithFallback(file: File): AttachmentKind | null {
@@ -336,6 +351,7 @@ export function ChatThreadPanel({
   onVideoNoteStart,
   onVideoNoteGesture,
   onVideoNoteRelease,
+  onGlobalPlaybackChange,
 }: ChatThreadPanelProps) {
   const { locale, t } = useI18n();
   const { showToast } = useToast();
@@ -419,12 +435,17 @@ export function ChatThreadPanel({
   const [recording, setRecording] = useState(false);
   const [recordingDurationMs, setRecordingDurationMs] = useState(0);
   const [recordingLevel, setRecordingLevel] = useState(0);
+  const [liveWaveBars, setLiveWaveBars] = useState<number[]>([]);
   const [voiceLocked, setVoiceLocked] = useState(false);
   const [voiceCancelRatio, setVoiceCancelRatio] = useState(0);
+  const [voiceLockRatio, setVoiceLockRatio] = useState(0);
   const [recordMode, setRecordMode] = useState<'voice' | 'video_note'>('voice');
   const [activeVoiceControl, setActiveVoiceControl] =
     useState<ActiveVoicePlaybackControl | null>(null);
-  const [activeVoiceSender, setActiveVoiceSender] = useState<string>('');
+  const onGlobalPlaybackChangeRef = useRef(onGlobalPlaybackChange);
+  useEffect(() => {
+    onGlobalPlaybackChangeRef.current = onGlobalPlaybackChange;
+  }, [onGlobalPlaybackChange]);
   const [popReactionKey, setPopReactionKey] = useState<string | null>(null);
   const [emojiGridOpen, setEmojiGridOpen] = useState(false);
   const [longPressingMsgId, setLongPressingMsgId] = useState<string | null>(null);
@@ -437,7 +458,9 @@ export function ChatThreadPanel({
     holdTimer: number | null;
     started: boolean;
     locked: boolean;
+    vibratedCancel: boolean;
     cancelRatio: number;
+    cleanupWindow?: () => void;
   } | null>(null);
 
   const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
@@ -625,12 +648,80 @@ export function ChatThreadPanel({
   const stagedRef = useRef<StagedAttachment[]>([]);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const warmMicStreamRef = useRef<MediaStream | null>(null);
+  const warmMicPromiseRef = useRef<Promise<MediaStream> | null>(null);
+  const warmMicIdleTimerRef = useRef<number | null>(null);
+  const stopTailTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const recordTimerRef = useRef<number | null>(null);
   const recordStartedAtRef = useRef<number>(0);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordSamplesRef = useRef<number[]>([]);
   const recordCanceledRef = useRef(false);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const recordAccumulatedMsRef = useRef<number>(0);
+
+  const releaseWarmMicStream = useCallback(() => {
+    if (warmMicIdleTimerRef.current) {
+      window.clearTimeout(warmMicIdleTimerRef.current);
+      warmMicIdleTimerRef.current = null;
+    }
+    if (warmMicStreamRef.current) {
+      warmMicStreamRef.current.getTracks().forEach((track) => track.stop());
+      warmMicStreamRef.current = null;
+    }
+    warmMicPromiseRef.current = null;
+  }, []);
+
+  const scheduleWarmMicIdleRelease = useCallback(() => {
+    if (warmMicIdleTimerRef.current) {
+      window.clearTimeout(warmMicIdleTimerRef.current);
+    }
+    warmMicIdleTimerRef.current = window.setTimeout(() => {
+      if (
+        !mediaRecorderRef.current ||
+        mediaRecorderRef.current.state === 'inactive'
+      ) {
+        releaseWarmMicStream();
+      }
+    }, 45_000);
+  }, [releaseWarmMicStream]);
+
+  const acquireWarmMicStream = useCallback(async (): Promise<MediaStream> => {
+    const existing = warmMicStreamRef.current;
+    if (
+      existing &&
+      existing
+        .getAudioTracks()
+        .some((track) => track.readyState === 'live' && track.enabled)
+    ) {
+      scheduleWarmMicIdleRelease();
+      return existing;
+    }
+    if (warmMicPromiseRef.current) {
+      return warmMicPromiseRef.current;
+    }
+    const pending = navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      .then((stream) => {
+        warmMicStreamRef.current = stream;
+        warmMicPromiseRef.current = null;
+        scheduleWarmMicIdleRelease();
+        return stream;
+      })
+      .catch((err) => {
+        warmMicPromiseRef.current = null;
+        throw err;
+      });
+    warmMicPromiseRef.current = pending;
+    return pending;
+  }, [scheduleWarmMicIdleRelease]);
 
   useEffect(() => {
     stagedRef.current = stagedAttachments;
@@ -655,11 +746,18 @@ export function ChatThreadPanel({
       if (recordTimerRef.current) {
         window.clearInterval(recordTimerRef.current);
       }
+      if (stopTailTimerRef.current) {
+        window.clearTimeout(stopTailTimerRef.current);
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         recordCanceledRef.current = true;
         mediaRecorderRef.current.stop();
       }
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceHoldRef.current?.cleanupWindow?.();
+      voiceHoldRef.current = null;
+      mediaStreamRef.current = null;
+      releaseWarmMicStream();
+      onGlobalPlaybackChangeRef.current?.(null);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         void audioCtxRef.current.close();
       }
@@ -670,7 +768,7 @@ export function ChatThreadPanel({
         window.cancelAnimationFrame(scrollRafRef.current);
       }
     };
-  }, []);
+  }, [releaseWarmMicStream]);
 
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -1768,18 +1866,34 @@ export function ChatThreadPanel({
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
-    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    if (stopTailTimerRef.current) {
+      window.clearTimeout(stopTailTimerRef.current);
+      stopTailTimerRef.current = null;
+    }
+    if (
+      mediaStreamRef.current &&
+      mediaStreamRef.current !== warmMicStreamRef.current
+    ) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+    }
     mediaStreamRef.current = null;
+    if (warmMicStreamRef.current) {
+      scheduleWarmMicIdleRelease();
+    }
     if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
       void audioCtxRef.current.close();
     }
     audioCtxRef.current = null;
     mediaRecorderRef.current = null;
+    recordAccumulatedMsRef.current = 0;
+    setVoicePaused(false);
     setRecording(false);
     setRecordingLevel(0);
+    setLiveWaveBars([]);
     setRecordingDurationMs(0);
     setVoiceLocked(false);
     setVoiceCancelRatio(0);
+    setVoiceLockRatio(0);
   };
 
   const handleStartVoiceRecording = async () => {
@@ -1797,27 +1911,66 @@ export function ChatThreadPanel({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await acquireWarmMicStream();
       mediaStreamRef.current = stream;
 
-      const { mimeType, ext } = pickSupportedRecorderMime();
-      const recorder = new MediaRecorder(stream);
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length === 0 || audioTracks[0]?.readyState !== 'live') {
+        releaseWarmMicStream();
+        const freshStream = await acquireWarmMicStream();
+        mediaStreamRef.current = freshStream;
+      }
+
+      const activeStream = mediaStreamRef.current;
+      const liveTrack = activeStream.getAudioTracks()[0];
+      if (!liveTrack || liveTrack.readyState !== 'live') {
+        throw new Error('Audio track is not live');
+      }
+
+      const { recorderMime, mimeType, ext } = pickSupportedRecorderMime();
+      const recorder = recorderMime
+        ? new MediaRecorder(activeStream, { mimeType: recorderMime })
+        : new MediaRecorder(activeStream);
       mediaRecorderRef.current = recorder;
       recordChunksRef.current = [];
       recordSamplesRef.current = [];
       recordCanceledRef.current = false;
-      recordStartedAtRef.current = Date.now();
+      recordAccumulatedMsRef.current = 0;
+      setVoicePaused(false);
+
+      let recordingIndicatorShown = false;
+      const activateIndicatorAndTimer = () => {
+        if (recordingIndicatorShown || recordCanceledRef.current) return;
+        recordingIndicatorShown = true;
+        recordStartedAtRef.current = Date.now();
+        setRecording(true);
+        setRecordingDurationMs(0);
+      };
 
       try {
         const ctx = new AudioContext();
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
         audioCtxRef.current = ctx;
-        const source = ctx.createMediaStreamSource(stream);
+        const source = ctx.createMediaStreamSource(activeStream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 128;
         source.connect(analyser);
         const bins = new Uint8Array(analyser.frequencyBinCount);
 
+        // Wait until first live audio frame from hardware flows through AudioContext (capped at 160ms)
+        await new Promise<void>((resolve) => {
+          const fallback = window.setTimeout(resolve, 160);
+          requestAnimationFrame(() => {
+            analyser.getByteFrequencyData(bins);
+            window.clearTimeout(fallback);
+            resolve();
+          });
+        });
+
         recordTimerRef.current = window.setInterval(() => {
+          if (mediaRecorderRef.current?.state === 'paused') return;
           analyser.getByteFrequencyData(bins);
           let sum = 0;
           for (let i = 0; i < bins.length; i += 1) {
@@ -1827,13 +1980,26 @@ export function ChatThreadPanel({
           const level = Math.min(100, Math.max(12, Math.round((avg / 140) * 100)));
           recordSamplesRef.current.push(level);
           setRecordingLevel(level);
-          setRecordingDurationMs(Date.now() - recordStartedAtRef.current);
-        }, 120);
+          setLiveWaveBars((prev) => [...prev.slice(-15), level]);
+          if (recordingIndicatorShown) {
+            setRecordingDurationMs(
+              recordAccumulatedMsRef.current +
+                (Date.now() - recordStartedAtRef.current),
+            );
+          }
+        }, 85);
       } catch {
         recordTimerRef.current = window.setInterval(() => {
+          if (mediaRecorderRef.current?.state === 'paused') return;
           recordSamplesRef.current.push(40);
-          setRecordingDurationMs(Date.now() - recordStartedAtRef.current);
-        }, 150);
+          setLiveWaveBars((prev) => [...prev.slice(-15), 40]);
+          if (recordingIndicatorShown) {
+            setRecordingDurationMs(
+              recordAccumulatedMsRef.current +
+                (Date.now() - recordStartedAtRef.current),
+            );
+          }
+        }, 100);
       }
 
       recorder.ondataavailable = (event) => {
@@ -1842,15 +2008,26 @@ export function ChatThreadPanel({
         }
       };
 
+      recorder.onstart = () => {
+        activateIndicatorAndTimer();
+      };
+
       recorder.onstop = () => {
         const wasCanceled = recordCanceledRef.current;
+        const activeElapsed =
+          mediaRecorderRef.current?.state === 'paused'
+            ? 0
+            : recordStartedAtRef.current > 0
+              ? Date.now() - recordStartedAtRef.current
+              : 0;
         const totalDuration = Math.max(
           500,
-          Date.now() - recordStartedAtRef.current,
+          recordAccumulatedMsRef.current + activeElapsed,
         );
         const samples = [...recordSamplesRef.current];
         const chunks = [...recordChunksRef.current];
-        const rawType = normalizeMimeType(recorder.mimeType || mimeType) || mimeType;
+        const rawType =
+          normalizeMimeType(recorder.mimeType || mimeType) || mimeType;
         stopRecorderCleanup();
 
         if (wasCanceled || chunks.length === 0) return;
@@ -1870,12 +2047,36 @@ export function ChatThreadPanel({
         });
       };
 
-      recorder.start(200);
-      setRecording(true);
-      setRecordingDurationMs(0);
+      recorder.start(250);
     } catch {
       stopRecorderCleanup();
+      releaseWarmMicStream();
       setComposerError(t.chat.micPermissionError);
+    }
+  };
+
+  const handleToggleVoicePause = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || rec.state === 'inactive') return;
+    if (rec.state === 'recording') {
+      recordAccumulatedMsRef.current += Math.max(
+        0,
+        Date.now() - recordStartedAtRef.current,
+      );
+      try {
+        rec.pause();
+      } catch {
+        return;
+      }
+      setVoicePaused(true);
+    } else if (rec.state === 'paused') {
+      recordStartedAtRef.current = Date.now();
+      try {
+        rec.resume();
+      } catch {
+        return;
+      }
+      setVoicePaused(false);
     }
   };
 
@@ -1883,10 +2084,26 @@ export function ChatThreadPanel({
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state === 'inactive') return;
     recordCanceledRef.current = false;
-    recorder.stop();
+    if (stopTailTimerRef.current) return;
+    // Keep recorder running ~280ms so final spoken syllables finish encoding cleanly
+    stopTailTimerRef.current = window.setTimeout(() => {
+      stopTailTimerRef.current = null;
+      const activeRec = mediaRecorderRef.current;
+      if (!activeRec || activeRec.state === 'inactive') return;
+      try {
+        activeRec.requestData?.();
+      } catch {
+        // Ignore browsers without requestData support on paused/stopping state.
+      }
+      activeRec.stop();
+    }, 280);
   };
 
   const handleCancelVoiceRecording = () => {
+    if (stopTailTimerRef.current) {
+      window.clearTimeout(stopTailTimerRef.current);
+      stopTailTimerRef.current = null;
+    }
     const recorder = mediaRecorderRef.current;
     recordCanceledRef.current = true;
     if (recorder && recorder.state !== 'inactive') {
@@ -2279,6 +2496,60 @@ export function ChatThreadPanel({
     },
     [computeWindowForBounds, windowRange.end, windowRange.start],
   );
+
+  useEffect(() => {
+    const onVoiceEnded = (e: Event) => {
+      const endedAttachmentId = (e as CustomEvent<string>).detail;
+      if (!endedAttachmentId) return;
+      const list = messagesRef.current;
+      const msgIdx = list.findIndex((m) =>
+        m.attachments.some((a) => a.id === endedAttachmentId),
+      );
+      if (msgIdx < 0) return;
+      const nextMsg = list[msgIdx + 1];
+      if (!nextMsg || nextMsg.deletedAt) return;
+      const nextVoice = nextMsg.attachments.find(
+        (a) => a.kind === 'voice' && a.status === 'ready' && a.signedUrl,
+      );
+      if (nextVoice) {
+        window.dispatchEvent(
+          new CustomEvent('musey:voice-trigger-play', { detail: nextVoice.id }),
+        );
+      }
+    };
+    window.addEventListener('musey:voice-ended', onVoiceEnded);
+    const onScrollToMessageEvent = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ conversationId?: string; messageId?: string }>
+      ).detail;
+      if (detail?.conversationId === conversation.id && detail.messageId) {
+        jumpToMessage(detail.messageId);
+      }
+    };
+    window.addEventListener('musey:scroll-to-message', onScrollToMessageEvent);
+    const onToggleSearchEvent = (e: Event) => {
+      const targetConvId = (e as CustomEvent<string>).detail;
+      if (targetConvId === conversation.id) {
+        setSearchOpen((prev) => {
+          const next = !prev;
+          if (!next) setHistoryQuery('');
+          return next;
+        });
+      }
+    };
+    window.addEventListener('musey:toggle-chat-search', onToggleSearchEvent);
+    return () => {
+      window.removeEventListener('musey:voice-ended', onVoiceEnded);
+      window.removeEventListener(
+        'musey:scroll-to-message',
+        onScrollToMessageEvent,
+      );
+      window.removeEventListener(
+        'musey:toggle-chat-search',
+        onToggleSearchEvent,
+      );
+    };
+  }, [conversation.id, jumpToMessage]);
 
   const handleSendVideoNote = useCallback(
     async (file: File, durationMs: number) => {
@@ -2900,78 +3171,14 @@ export function ChatThreadPanel({
       )}
 
       {activeVoiceControl ? (
-        <div className="musey-glass musey-spring-in flex items-center gap-2.5 border-b border-[var(--musey-border)]/70 px-3.5 py-1.5 sm:px-5">
-          <button
-            type="button"
-            onClick={activeVoiceControl.togglePlay}
-            aria-label={
-              activeVoiceControl.playing ? t.chat.pauseVoice : t.chat.playVoice
+        <GlobalMediaBar
+          control={activeVoiceControl}
+          onJumpToSource={() => {
+            if (activeVoiceControl.messageId) {
+              jumpToMessage(activeVoiceControl.messageId);
             }
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow-xs transition-transform active:scale-95"
-          >
-            {activeVoiceControl.playing ? (
-              <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            ) : (
-              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            )}
-          </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="truncate font-semibold text-[var(--musey-text-primary)]">
-                {activeVoiceSender || t.chat.voiceMessageLabel}
-              </span>
-              <span className="shrink-0 font-mono text-[10px] text-[var(--musey-text-muted)]">
-                {formatDurationMs(activeVoiceControl.currentMs)} /{' '}
-                {formatDurationMs(activeVoiceControl.durationMs)}
-              </span>
-        </div>
-            <div
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                if (rect.width > 0) {
-                  activeVoiceControl.seekRatio(
-                    (e.clientX - rect.left) / rect.width,
-                  );
-                }
-              }}
-              className="mt-1 h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-[var(--musey-border-strong)]"
-            >
-              <div
-                style={{
-                  width: `${
-                    activeVoiceControl.durationMs > 0
-                      ? Math.min(
-                          100,
-                          (activeVoiceControl.currentMs /
-                            activeVoiceControl.durationMs) *
-                            100,
-                        )
-                      : 0
-                  }%`,
-                }}
-                className="h-full rounded-full bg-[var(--musey-accent)] transition-[width] duration-75"
-              />
-        </div>
-      </div>
-          <button
-            type="button"
-            onClick={activeVoiceControl.cycleSpeed}
-            aria-label={formatText(t.chat.playbackSpeedAria, {
-              speed: String(activeVoiceControl.speed),
-            })}
-            className="inline-flex h-6 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent-soft)] px-2 font-mono text-[11px] font-bold text-[var(--musey-accent)] hover:opacity-85 active:scale-95"
-          >
-            {activeVoiceControl.speed}x
-          </button>
-          <button
-            type="button"
-            onClick={activeVoiceControl.close}
-            aria-label={t.chat.closePlayerAria}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-    </div>
+          }}
+        />
       ) : null}
 
       {searchOpen ? (
@@ -3868,10 +4075,16 @@ export function ChatThreadPanel({
                                   }
                                   onDownload={handleDownloadAttachment}
                                   onVoicePlaybackChange={(ctrl) => {
-                                    setActiveVoiceControl(ctrl);
-                                    if (ctrl) {
-                                      setActiveVoiceSender(senderLabel);
-                                    }
+                                    const enriched = ctrl
+                                      ? {
+                                          ...ctrl,
+                                          messageId: msg.id,
+                                          conversationId: conversation.id,
+                                          senderLabel,
+                                        }
+                                      : null;
+                                    setActiveVoiceControl(enriched);
+                                    onGlobalPlaybackChangeRef.current?.(enriched);
                                   }}
                                 />
                               ))}
@@ -4323,67 +4536,122 @@ export function ChatThreadPanel({
                     : t.apiErrors.FORBIDDEN}
         </div>
           ) : recording ? (
-            <div className="musey-spring-in flex items-center justify-between gap-2.5 rounded-full bg-[var(--musey-bg-elevated)]/95 px-3 py-1.5 shadow-md ring-1 ring-white/15">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500"
-                />
-                <span className="font-mono text-xs font-semibold text-[var(--musey-text-primary)]">
-                  {formatDurationMs(recordingDurationMs)}
-                </span>
+            <div className="relative">
+              {!voiceLocked ? (
                 <div
-                  aria-hidden="true"
-                  className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-[var(--musey-border)] sm:block"
+                  style={{
+                    transform: `translateY(${-voiceLockRatio * 18}px) scale(${0.92 + voiceLockRatio * 0.14})`,
+                  }}
+                  className="pointer-events-none absolute -top-12 right-1 z-20 flex flex-col items-center gap-1 rounded-full border border-[var(--tg-border)] bg-[var(--tg-bg-surface)] px-2.5 py-2 text-[var(--tg-accent)] shadow-[var(--tg-shadow-menu)] transition-transform duration-75"
                 >
-                  <div
-                    style={{ width: `${recordingLevel}%` }}
-                    className="h-full rounded-full bg-rose-500 transition-all duration-100"
-                  />
-            </div>
-                {!voiceLocked ? (
-                  <span
-                    className={`truncate text-[11px] font-medium ${
-                      voiceCancelRatio > 0.65
-                        ? 'text-rose-400'
-                        : 'text-[var(--musey-text-muted)]'
-                    }`}
-                  >
-                    {t.chat.slideLeftToCancel}
-                  </span>
-                ) : null}
-          </div>
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                  <ChevronUp className="h-3 w-3 animate-bounce opacity-80" aria-hidden="true" />
+                </div>
+              ) : null}
 
-              <div className="flex items-center gap-1.5">
-                {!voiceLocked ? (
-                  <button
-                    type="button"
-                    onClick={() => setVoiceLocked(true)}
-                    aria-label={t.chat.slideUpToLock}
-                    title={t.chat.slideUpToLock}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[var(--musey-text-secondary)] hover:text-[var(--musey-accent)]"
-                  >
-                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={handleCancelVoiceRecording}
-                  aria-label={t.chat.cancelRecording}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleStopVoiceRecording}
-                  aria-label={t.chat.sendMessage}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow hover:opacity-95"
-                >
-                  <Send className="h-4 w-4" aria-hidden="true" />
-                </button>
-          </div>
-        </div>
+              <div className="musey-spring-in flex items-center justify-between gap-2.5 rounded-full bg-[var(--tg-bg-elevated)] px-3 py-1.5 shadow-[var(--tg-shadow-sm)] ring-1 ring-[var(--tg-border)]">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      transform: voicePaused
+                        ? 'scale(1)'
+                        : `scale(${1 + recordingLevel / 260})`,
+                    }}
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full transition-transform duration-100 ${
+                      voicePaused ? 'bg-[var(--tg-amber)]' : 'animate-pulse bg-[var(--tg-danger)]'
+                    }`}
+                  />
+                  <span className="tg-tabular font-mono text-xs font-semibold text-[var(--tg-text-primary)]">
+                    {formatVoiceTimerMs(recordingDurationMs)}
+                  </span>
+
+                  {voiceLocked ? (
+                    <div
+                      aria-hidden="true"
+                      className="flex h-6 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden px-1"
+                    >
+                      {(liveWaveBars.length > 0 ? liveWaveBars : [22, 34, 28, 42, 30, 24]).map(
+                        (lvl, barIdx) => (
+                          <span
+                            key={barIdx}
+                            style={{
+                              height: `${Math.max(20, Math.min(100, lvl))}%`,
+                            }}
+                            className="w-[3px] rounded-full bg-[var(--tg-accent)] transition-[height] duration-75"
+                          />
+                        ),
+                      )}
+                    </div>
+                  ) : (
+                    <span
+                      style={{
+                        transform: `translateX(${-voiceCancelRatio * 26}px)`,
+                        opacity: Math.max(0.35, 1 - voiceCancelRatio * 0.65),
+                      }}
+                      className={`truncate text-xs font-medium transition-colors ${
+                        voiceCancelRatio > 0.65
+                          ? 'text-[var(--tg-danger)]'
+                          : 'text-[var(--tg-text-muted)]'
+                      }`}
+                    >
+                      ‹ {t.chat.slideLeftToCancel}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {voiceLocked ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleCancelVoiceRecording}
+                        aria-label={t.chat.cancelRecording}
+                        title={t.chat.cancelRecording}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tg-danger-soft)] text-[var(--tg-danger)] hover:opacity-90"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleVoicePause}
+                        aria-label={
+                          voicePaused ? t.chat.resumeRecording : t.chat.pauseRecording
+                        }
+                        title={
+                          voicePaused ? t.chat.resumeRecording : t.chat.pauseRecording
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tg-bg-surface)] text-[var(--tg-text-primary)] ring-1 ring-[var(--tg-border)] hover:bg-[var(--tg-bg-hover)]"
+                      >
+                        {voicePaused ? (
+                          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopVoiceRecording}
+                        aria-label={t.chat.sendMessage}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--tg-accent)] text-white shadow hover:bg-[var(--tg-accent-hover)]"
+                      >
+                        <Send className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setVoiceLocked(true)}
+                      aria-label={t.chat.slideUpToLock}
+                      title={t.chat.slideUpToLock}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tg-bg-surface)] text-[var(--tg-accent)] ring-1 ring-[var(--tg-border)]"
+                    >
+                      <Mic className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : (
             <form
               ref={formRef}
@@ -4553,6 +4821,21 @@ export function ChatThreadPanel({
                       lastTypingSentAtRef.current = 0;
                     }, 2800);
                   }}
+                  onFocus={() => {
+                    if (
+                      typeof navigator !== 'undefined' &&
+                      navigator.permissions?.query
+                    ) {
+                      void navigator.permissions
+                        .query({ name: 'microphone' as PermissionName })
+                        .then((status) => {
+                          if (status.state === 'granted') {
+                            void acquireWarmMicStream().catch(() => {});
+                          }
+                        })
+                        .catch(() => {});
+                    }
+                  }}
                   onBlur={() => {
                     emitTypingSignal(false);
                     lastTypingSentAtRef.current = 0;
@@ -4596,8 +4879,88 @@ export function ChatThreadPanel({
                   }
                   onPointerDown={(e) => {
                     if (e.button !== 0 && e.pointerType === 'mouse') return;
-                    e.currentTarget.setPointerCapture(e.pointerId);
                     const modeSnapshot = recordMode;
+                    if (
+                      modeSnapshot === 'voice' &&
+                      typeof navigator !== 'undefined' &&
+                      'mediaDevices' in navigator &&
+                      typeof navigator.mediaDevices.getUserMedia === 'function'
+                    ) {
+                      void acquireWarmMicStream().catch(() => {});
+                    }
+                    const pointerId = e.pointerId;
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+
+                    const onWinMove = (ev: PointerEvent) => {
+                      const hold = voiceHoldRef.current;
+                      if (!hold || hold.pointerId !== ev.pointerId) return;
+                      if (!hold.started || hold.locked) return;
+                      const dx = ev.clientX - hold.startX;
+                      const dy = ev.clientY - hold.startY;
+                      const cancelRatio = Math.min(1, Math.max(0, -dx / 92));
+                      const lockRatio = Math.min(1, Math.max(0, -dy / 68));
+                      const shouldLock = lockRatio >= 1;
+                      hold.cancelRatio = cancelRatio;
+                      if (cancelRatio > 0.65 && !hold.vibratedCancel) {
+                        hold.vibratedCancel = true;
+                        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                          navigator.vibrate(10);
+                        }
+                      } else if (cancelRatio <= 0.5) {
+                        hold.vibratedCancel = false;
+                      }
+                      if (shouldLock) {
+                        hold.locked = true;
+                        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                          navigator.vibrate(10);
+                        }
+                      }
+                      if (hold.mode === 'video_note') {
+                        onVideoNoteGesture?.(cancelRatio, lockRatio, shouldLock);
+                      } else {
+                        setVoiceCancelRatio(cancelRatio);
+                        setVoiceLockRatio(lockRatio);
+                        if (shouldLock) {
+                          setVoiceLocked(true);
+                        }
+                      }
+                    };
+
+                    const finishHold = (ev: PointerEvent, forceCancel: boolean) => {
+                      const hold = voiceHoldRef.current;
+                      if (!hold || hold.pointerId !== ev.pointerId) return;
+                      voiceHoldRef.current = null;
+                      hold.cleanupWindow?.();
+                      if (hold.holdTimer) {
+                        window.clearTimeout(hold.holdTimer);
+                      }
+                      if (!hold.started) {
+                        if (!forceCancel) {
+                          setRecordMode((prev) =>
+                            prev === 'voice' ? 'video_note' : 'voice',
+                          );
+                        }
+                        return;
+                      }
+                      if (hold.locked) return;
+                      const canceled = forceCancel || hold.cancelRatio > 0.65;
+                      if (hold.mode === 'video_note') {
+                        onVideoNoteRelease?.(canceled);
+                      } else if (canceled) {
+                        handleCancelVoiceRecording();
+                      } else {
+                        handleStopVoiceRecording();
+                      }
+                    };
+
+                    const onWinUp = (ev: PointerEvent) => finishHold(ev, false);
+                    const onWinCancel = (ev: PointerEvent) => finishHold(ev, true);
+
+                    window.addEventListener('pointermove', onWinMove);
+                    window.addEventListener('pointerup', onWinUp);
+                    window.addEventListener('pointercancel', onWinCancel);
+
                     const timer = window.setTimeout(() => {
                       const hold = voiceHoldRef.current;
                       if (!hold) return;
@@ -4613,85 +4976,23 @@ export function ChatThreadPanel({
                         void handleStartVoiceRecording();
                       }
                     }, 210);
+
                     voiceHoldRef.current = {
                       mode: modeSnapshot,
-                      pointerId: e.pointerId,
-                      startX: e.clientX,
-                      startY: e.clientY,
+                      pointerId,
+                      startX,
+                      startY,
                       holdTimer: timer,
                       started: false,
                       locked: false,
+                      vibratedCancel: false,
                       cancelRatio: 0,
+                      cleanupWindow: () => {
+                        window.removeEventListener('pointermove', onWinMove);
+                        window.removeEventListener('pointerup', onWinUp);
+                        window.removeEventListener('pointercancel', onWinCancel);
+                      },
                     };
-                  }}
-                  onPointerMove={(e) => {
-                    const hold = voiceHoldRef.current;
-                    if (!hold || hold.pointerId !== e.pointerId) return;
-                    if (!hold.started || hold.locked) return;
-                    const dx = e.clientX - hold.startX;
-                    const dy = e.clientY - hold.startY;
-                    const cancelRatio = Math.min(1, Math.max(0, -dx / 92));
-                    const lockRatio = Math.min(1, Math.max(0, -dy / 68));
-                    const shouldLock = lockRatio >= 1;
-                    hold.cancelRatio = cancelRatio;
-                    if (shouldLock) {
-                      hold.locked = true;
-                      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-                        navigator.vibrate(10);
-                      }
-                    }
-                    if (hold.mode === 'video_note') {
-                      onVideoNoteGesture?.(cancelRatio, lockRatio, shouldLock);
-                    } else {
-                      setVoiceCancelRatio(cancelRatio);
-                      if (shouldLock) {
-                        setVoiceLocked(true);
-                      }
-                    }
-                  }}
-                  onPointerUp={(e) => {
-                    const hold = voiceHoldRef.current;
-                    voiceHoldRef.current = null;
-                    if (
-                      e.currentTarget.hasPointerCapture(e.pointerId)
-                    ) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                    if (!hold) return;
-                    if (hold.holdTimer) {
-                      window.clearTimeout(hold.holdTimer);
-                    }
-                    if (!hold.started) {
-                      setRecordMode((prev) =>
-                        prev === 'voice' ? 'video_note' : 'voice',
-                      );
-                      return;
-                    }
-                    if (hold.locked) return;
-                    const canceled = hold.cancelRatio > 0.65;
-                    if (hold.mode === 'video_note') {
-                      onVideoNoteRelease?.(canceled);
-                    } else if (canceled) {
-                      handleCancelVoiceRecording();
-                    } else {
-                      handleStopVoiceRecording();
-                    }
-                  }}
-                  onPointerCancel={(e) => {
-                    const hold = voiceHoldRef.current;
-                    voiceHoldRef.current = null;
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                    if (!hold) return;
-                    if (hold.holdTimer) window.clearTimeout(hold.holdTimer);
-                    if (hold.started && !hold.locked) {
-                      if (hold.mode === 'video_note') {
-                        onVideoNoteRelease?.(true);
-                      } else {
-                        handleCancelVoiceRecording();
-                      }
-                    }
                   }}
                   title={t.chat.holdToRecordTip}
                   aria-label={

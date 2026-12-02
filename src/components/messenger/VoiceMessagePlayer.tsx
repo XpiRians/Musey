@@ -6,19 +6,52 @@ import { formatDurationMs, type AttachmentMeta } from '@/contracts';
 import { formatText } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 
-export type VoicePlaybackSpeed = 0.5 | 1 | 1.5 | 2;
+export type VoicePlaybackSpeed = 0.5 | 1 | 1.5 | 2 | 2.5;
 
 const VOICE_SPEED_STORAGE_KEY = 'musey:voice-speed';
-const VOICE_SPEED_SEQUENCE: VoicePlaybackSpeed[] = [1, 1.5, 2, 0.5];
-const VOICE_SPEED_EVENT = 'musey:voice-speed-change';
+const VOICE_LISTENED_STORAGE_KEY = 'musey:listened-voices';
+export const VOICE_SPEED_OPTIONS: VoicePlaybackSpeed[] = [0.5, 1, 1.5, 2, 2.5];
+const VOICE_SPEED_SEQUENCE: VoicePlaybackSpeed[] = [1, 1.5, 2, 2.5, 0.5];
+export const VOICE_SPEED_EVENT = 'musey:voice-speed-change';
 const VOICE_PLAY_START_EVENT = 'musey:voice-play-start';
+
+function readListenedVoiceSet(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(VOICE_LISTENED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw) as unknown;
+    if (Array.isArray(arr)) {
+      return new Set(arr.filter((v): v is string => typeof v === 'string'));
+    }
+  } catch {
+    // Ignore storage read restrictions.
+  }
+  return new Set();
+}
+
+function markVoiceListened(attachmentId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const set = readListenedVoiceSet();
+    if (set.has(attachmentId)) return;
+    set.add(attachmentId);
+    const trimmed = Array.from(set).slice(-500);
+    window.localStorage.setItem(
+      VOICE_LISTENED_STORAGE_KEY,
+      JSON.stringify(trimmed),
+    );
+  } catch {
+    // Ignore storage write restrictions.
+  }
+}
 
 export function readStoredVoiceSpeed(): VoicePlaybackSpeed {
   if (typeof window === 'undefined') return 1;
   try {
     const raw = window.localStorage.getItem(VOICE_SPEED_STORAGE_KEY);
     const num = Number(raw);
-    if (num === 0.5 || num === 1 || num === 1.5 || num === 2) {
+    if (num === 0.5 || num === 1 || num === 1.5 || num === 2 || num === 2.5) {
       return num;
     }
   } catch {
@@ -27,9 +60,7 @@ export function readStoredVoiceSpeed(): VoicePlaybackSpeed {
   return 1;
 }
 
-export function cycleStoredVoiceSpeed(current: VoicePlaybackSpeed): VoicePlaybackSpeed {
-  const idx = VOICE_SPEED_SEQUENCE.indexOf(current);
-  const next = VOICE_SPEED_SEQUENCE[(idx + 1) % VOICE_SPEED_SEQUENCE.length] ?? 1;
+export function setStoredVoiceSpeed(next: VoicePlaybackSpeed): VoicePlaybackSpeed {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(VOICE_SPEED_STORAGE_KEY, String(next));
@@ -41,13 +72,24 @@ export function cycleStoredVoiceSpeed(current: VoicePlaybackSpeed): VoicePlaybac
   return next;
 }
 
+export function cycleStoredVoiceSpeed(current: VoicePlaybackSpeed): VoicePlaybackSpeed {
+  const idx = VOICE_SPEED_SEQUENCE.indexOf(current);
+  const next = VOICE_SPEED_SEQUENCE[(idx + 1) % VOICE_SPEED_SEQUENCE.length] ?? 1;
+  return setStoredVoiceSpeed(next);
+}
+
 export interface ActiveVoicePlaybackControl {
   attachmentId: string;
+  messageId?: string;
+  conversationId?: string;
+  kind?: 'voice' | 'video_note';
+  senderLabel?: string;
   playing: boolean;
   currentMs: number;
   durationMs: number;
   speed: VoicePlaybackSpeed;
   togglePlay: () => void;
+  setSpeed?: (rate: VoicePlaybackSpeed) => void;
   cycleSpeed: () => void;
   seekRatio: (ratio: number) => void;
   close: () => void;
@@ -78,6 +120,9 @@ export function VoiceMessagePlayer({
 
   const [playing, setPlaying] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
+  const [isListened, setIsListened] = useState<boolean>(
+    () => isOwn || readListenedVoiceSet().has(attachment.id),
+  );
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(attachment.durationMs ?? 0);
   const [speed, setSpeed] = useState<VoicePlaybackSpeed>(() =>
@@ -103,7 +148,13 @@ export function VoiceMessagePlayer({
   useEffect(() => {
     const onSpeedEvent = (e: Event) => {
       const next = (e as CustomEvent<VoicePlaybackSpeed>).detail;
-      if (next === 0.5 || next === 1 || next === 1.5 || next === 2) {
+      if (
+        next === 0.5 ||
+        next === 1 ||
+        next === 1.5 ||
+        next === 2 ||
+        next === 2.5
+      ) {
         setSpeed(next);
         applyRate(next);
       }
@@ -146,6 +197,9 @@ export function VoiceMessagePlayer({
       setHasStarted(false);
       setCurrentMs(0);
       onPlaybackChangeRef.current?.(null);
+      window.dispatchEvent(
+        new CustomEvent('musey:voice-ended', { detail: attachment.id }),
+      );
     };
 
     const handlePause = () => {
@@ -163,7 +217,7 @@ export function VoiceMessagePlayer({
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('pause', handlePause);
     };
-  }, []);
+  }, [attachment.id]);
 
   const seekByRatio = useCallback(
     (ratio: number) => {
@@ -192,15 +246,62 @@ export function VoiceMessagePlayer({
         new CustomEvent(VOICE_PLAY_START_EVENT, { detail: attachment.id }),
       );
       audio.playbackRate = readStoredVoiceSpeed();
+      if (audio.ended || (currentMs === 0 && audio.currentTime > 0.05)) {
+        audio.currentTime = 0;
+      }
+      // Wait for enough buffered audio before play() so first milliseconds do not clip
+      if (audio.readyState < 3) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            audio.removeEventListener('canplay', finish);
+            audio.removeEventListener('canplaythrough', finish);
+            audio.removeEventListener('error', finish);
+            window.clearTimeout(timer);
+            resolve();
+          };
+          const timer = window.setTimeout(finish, 900);
+          audio.addEventListener('canplay', finish, { once: true });
+          audio.addEventListener('canplaythrough', finish, { once: true });
+          audio.addEventListener('error', finish, { once: true });
+          try {
+            audio.load();
+          } catch {
+            // Ignore browsers where reload is implicit.
+          }
+        });
+      }
       try {
         await audio.play();
         setPlaying(true);
         setHasStarted(true);
+        if (!isListened) {
+          setIsListened(true);
+          markVoiceListened(attachment.id);
+        }
       } catch {
         setPlaying(false);
       }
     }
-  }, [attachment.id, attachment.signedUrl, playing]);
+  }, [attachment.id, attachment.signedUrl, currentMs, isListened, playing]);
+
+  const togglePlayRef = useRef(togglePlay);
+  useEffect(() => {
+    togglePlayRef.current = togglePlay;
+  }, [togglePlay]);
+
+  useEffect(() => {
+    const onTriggerPlay = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === attachment.id) {
+        void togglePlayRef.current();
+      }
+    };
+    window.addEventListener('musey:voice-trigger-play', onTriggerPlay);
+    return () =>
+      window.removeEventListener('musey:voice-trigger-play', onTriggerPlay);
+  }, [attachment.id]);
 
   const closeActivePlayer = useCallback(() => {
     const audio = audioRef.current;
@@ -220,16 +321,27 @@ export function VoiceMessagePlayer({
     applyRate(next);
   }, [applyRate, speed]);
 
+  const handleSetSpeed = useCallback(
+    (rate: VoicePlaybackSpeed) => {
+      const next = setStoredVoiceSpeed(rate);
+      setSpeed(next);
+      applyRate(next);
+    },
+    [applyRate],
+  );
+
   useEffect(() => {
     if (!hasStarted && !playing) return;
     const totalDisplayMs = durationMs || attachment.durationMs || 0;
     onPlaybackChangeRef.current?.({
       attachmentId: attachment.id,
+      kind: 'voice',
       playing,
       currentMs,
       durationMs: totalDisplayMs,
       speed,
       togglePlay: () => void togglePlay(),
+      setSpeed: handleSetSpeed,
       cycleSpeed: handleCycleSpeed,
       seekRatio: seekByRatio,
       close: closeActivePlayer,
@@ -241,6 +353,7 @@ export function VoiceMessagePlayer({
     currentMs,
     durationMs,
     handleCycleSpeed,
+    handleSetSpeed,
     hasStarted,
     playing,
     seekByRatio,
@@ -271,7 +384,7 @@ export function VoiceMessagePlayer({
         <audio
           ref={audioRef}
           src={attachment.signedUrl}
-          preload="metadata"
+          preload="auto"
           aria-label={t.chat.voiceMessageLabel}
         />
       ) : null}
@@ -366,6 +479,12 @@ export function VoiceMessagePlayer({
                 ? formatDurationMs(currentMs)
                 : formatDurationMs(totalDisplayMs)}
             </span>
+            {!isOwn && !isListened ? (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tg-accent)]"
+              />
+            ) : null}
             <button
               type="button"
               onClick={handleCycleSpeed}

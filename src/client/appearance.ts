@@ -249,14 +249,31 @@ export const DEFAULT_APPEARANCE: AppearanceSettingsDto = {
   },
 };
 
+export const PROFILE_NAME_COLORS: string[] = [
+  '#3390ec',
+  '#0d9488',
+  '#e11d48',
+  '#f97316',
+  '#8b5cf6',
+  '#2563eb',
+];
+
 export const DEFAULT_PROFILE_THEME: ProfileThemeSettings = {
   bannerColor: 'indigo-glass',
   pattern: 'sparkles',
   patternEmoji: '✨',
+  patternOpacity: 0.42,
+  nameColor: null,
+  statusEmoji: null,
+  coverUrl: null,
   cardStyle: 'solid',
 };
 
 export function getProfileBannerCss(bannerId?: string | null): string {
+  if (bannerId && /^#[0-9a-fA-F]{6}$/.test(bannerId.trim())) {
+    const clean = bannerId.trim();
+    return `linear-gradient(135deg, ${clean} 0%, ${hexToRgba(clean, 0.8)} 58%, ${hexToRgba(clean, 0.56)} 100%)`;
+  }
   return (
     PROFILE_BANNER_COLORS.find((b) => b.id === bannerId)?.css ??
     PROFILE_BANNER_COLORS[0].css

@@ -45,6 +45,8 @@ import { ModalDialog } from '@/components/common/ModalDialog';
 import { TgContextMenu, type TgContextMenuItem } from '@/components/common/TgContextMenu';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { ChatFoldersModal } from './ChatFoldersModal';
+import { GlobalMediaBar } from './GlobalMediaBar';
+import type { ActiveVoicePlaybackControl } from './VoiceMessagePlayer';
 import type { ConversationFilter, NavSection, UiActionResult } from './types';
 
 interface ConversationSidebarProps {
@@ -93,6 +95,8 @@ interface ConversationSidebarProps {
   onOpenProfile?: (userId: string) => void;
   unreadNotifications?: number;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
+  globalPlayback?: ActiveVoicePlaybackControl | null;
+  onJumpToPlayback?: () => void;
 }
 
 const ROW_HEIGHT = 70;
@@ -154,6 +158,8 @@ export function ConversationSidebar({
   onOpenProfile,
   unreadNotifications = 0,
   searchInputRef,
+  globalPlayback = null,
+  onJumpToPlayback,
 }: ConversationSidebarProps) {
   const { locale, t } = useI18n();
   const searchInputId = useId();
@@ -714,6 +720,13 @@ export function ConversationSidebar({
           ) : null}
         </div>
       </div>
+
+      {globalPlayback ? (
+        <GlobalMediaBar
+          control={globalPlayback}
+          onJumpToSource={onJumpToPlayback}
+        />
+      ) : null}
 
       {!archiveViewOpen ? (
         <div

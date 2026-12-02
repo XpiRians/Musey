@@ -7,11 +7,14 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Send,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { formatDurationMs } from '@/contracts';
 import { useI18n } from '@/i18n/I18nProvider';
+import { useToast } from '@/components/common/TgToast';
 
 interface VideoNoteRecorderProps {
   locked: boolean;
@@ -27,22 +30,67 @@ const CIRCLE_SIZE = 248;
 const RING_RADIUS = 118;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function pickVideoNoteMime(): { mimeType: string; ext: string } {
+function pickVideoNoteMime(): {
+  recorderMime: string | undefined;
+  mimeType: string;
+  ext: string;
+} {
   if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'video/webm', ext: 'webm' };
+    return { recorderMime: undefined, mimeType: 'video/webm', ext: 'webm' };
   }
   const candidates = [
     { mime: 'video/webm;codecs=vp8,opus', clean: 'video/webm', ext: 'webm' },
     { mime: 'video/webm;codecs=vp9,opus', clean: 'video/webm', ext: 'webm' },
     { mime: 'video/webm', clean: 'video/webm', ext: 'webm' },
+    { mime: 'video/mp4;codecs=avc1,mp4a.40.2', clean: 'video/mp4', ext: 'mp4' },
     { mime: 'video/mp4', clean: 'video/mp4', ext: 'mp4' },
   ];
   for (const item of candidates) {
     if (MediaRecorder.isTypeSupported(item.mime)) {
-      return { mimeType: item.clean, ext: item.ext };
+      return { recorderMime: item.mime, mimeType: item.clean, ext: item.ext };
     }
   }
-  return { mimeType: 'video/webm', ext: 'webm' };
+  return { recorderMime: undefined, mimeType: 'video/webm', ext: 'webm' };
+}
+
+async function waitForVideoPlaying(videoEl: HTMLVideoElement): Promise<void> {
+  if (videoEl.readyState >= 3 && !videoEl.paused) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      videoEl.removeEventListener('playing', done);
+      window.clearTimeout(fallbackTimer);
+      resolve();
+    };
+    const fallbackTimer = window.setTimeout(done, 800);
+    videoEl.addEventListener('playing', done, { once: true });
+    void videoEl.play().catch(done);
+  });
+}
+
+function mapCameraError(
+  err: unknown,
+  fallbackText: string,
+  locale: string,
+): string {
+  if (err instanceof DOMException) {
+    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+      return fallbackText;
+    }
+    if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+      return locale === 'ru'
+        ? 'Камера или микрофон не найдены на устройстве.'
+        : 'Camera or microphone not found on this device.';
+    }
+    if (err.name === 'NotReadableError' || err.name === 'AbortError') {
+      return locale === 'ru'
+        ? 'Камера занята другим приложением. Закройте его и попробуйте снова.'
+        : 'Camera is busy in another app. Close it and try again.';
+    }
+  }
+  return fallbackText;
 }
 
 export function VideoNoteRecorder({
@@ -53,26 +101,36 @@ export function VideoNoteRecorder({
   onRecorded,
   onCancel,
 }: VideoNoteRecorderProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const { showToast } = useToast();
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [switchingCamera, setSwitchingCamera] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<{
+    file: File;
+    url: string;
+    durationMs: number;
+  } | null>(null);
+  const [captureEpoch, setCaptureEpoch] = useState(0);
 
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
-  const rawStreamRef = useRef<MediaStream | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Persistent output MediaStream keeps the audio track uninterrupted while swapping video tracks on camera flip
+  const outputStreamRef = useRef<MediaStream | null>(null);
   const facingModeRef = useRef<'user' | 'environment'>('user');
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
-  const drawRafRef = useRef<number | null>(null);
   const activeMsRef = useRef<number>(0);
   const lastTickAtRef = useRef<number>(0);
   const pausedRef = useRef(false);
   const canceledRef = useRef(false);
+  const stopActionRef = useRef<'send' | 'preview'>('preview');
   const onRecordedRef = useRef(onRecorded);
   const autoSentHandledRef = useRef(false);
+  const previewUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     onRecordedRef.current = onRecorded;
@@ -82,14 +140,14 @@ export function VideoNoteRecorder({
     facingModeRef.current = facingMode;
   }, [facingMode]);
 
+  useEffect(() => {
+    previewUrlRef.current = previewData?.url ?? null;
+  }, [previewData]);
+
   const cleanupStreams = useCallback(() => {
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
-    }
-    if (drawRafRef.current) {
-      cancelAnimationFrame(drawRafRef.current);
-      drawRafRef.current = null;
     }
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try {
@@ -99,18 +157,22 @@ export function VideoNoteRecorder({
       }
     }
     recorderRef.current = null;
-    rawStreamRef.current?.getTracks().forEach((tr) => tr.stop());
-    rawStreamRef.current = null;
+    outputStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    outputStreamRef.current = null;
   }, []);
 
   useEffect(() => {
     return () => {
       canceledRef.current = true;
       cleanupStreams();
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
     };
   }, [cleanupStreams]);
 
   useEffect(() => {
+    if (previewData) return;
     let active = true;
     const initCapture = async () => {
       if (
@@ -123,11 +185,12 @@ export function VideoNoteRecorder({
       }
 
       try {
-        const rawStream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            facingMode: facingModeRef.current,
+            facingMode: { ideal: facingModeRef.current },
             width: { ideal: 480 },
             height: { ideal: 480 },
+            frameRate: { ideal: 30, max: 30 },
           },
           audio: {
             echoCancellation: true,
@@ -135,61 +198,51 @@ export function VideoNoteRecorder({
           },
         });
         if (!active) {
-          rawStream.getTracks().forEach((tr) => tr.stop());
+          stream.getTracks().forEach((tr) => tr.stop());
           return;
         }
-        rawStreamRef.current = rawStream;
+
+        // Enumerate devices only AFTER permission grant so mobile browsers expose real lens count
+        if (navigator.mediaDevices.enumerateDevices) {
+          void navigator.mediaDevices
+            .enumerateDevices()
+            .then((devices) => {
+              if (!active) return;
+              const videoInputs = devices.filter(
+                (d) => d.kind === 'videoinput',
+              );
+              setHasMultipleCameras(videoInputs.length > 1);
+            })
+            .catch(() => {});
+        }
+
+        outputStreamRef.current = stream;
 
         const videoEl = liveVideoRef.current;
         if (videoEl) {
-          videoEl.srcObject = rawStream;
-          await videoEl.play().catch(() => {});
+          videoEl.srcObject = stream;
+          await waitForVideoPlaying(videoEl);
+        }
+        if (!active) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          outputStreamRef.current = null;
+          return;
         }
 
-        let recordStream: MediaStream = rawStream;
-        const canvas = document.createElement('canvas');
-        canvas.width = 400;
-        canvas.height = 400;
-        canvasRef.current = canvas;
-        const ctx = canvas.getContext('2d');
-        if (ctx && videoEl && typeof canvas.captureStream === 'function') {
-          const drawLoop = () => {
-            if (!rawStreamRef.current) return;
-            const vw = videoEl.videoWidth || 400;
-            const vh = videoEl.videoHeight || 400;
-            const side = Math.min(vw, vh);
-            const sx = (vw - side) / 2;
-            const sy = (vh - side) / 2;
-            ctx.save();
-            if (facingModeRef.current === 'user') {
-              ctx.translate(400, 0);
-              ctx.scale(-1, 1);
-            }
-            ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, 400, 400);
-            ctx.restore();
-            drawRafRef.current = requestAnimationFrame(drawLoop);
-          };
-          drawRafRef.current = requestAnimationFrame(drawLoop);
-
-          const canvasStream = canvas.captureStream(24);
-          const audioTrack = rawStream.getAudioTracks()[0];
-          if (audioTrack) {
-            canvasStream.addTrack(audioTrack);
-          }
-          recordStream = canvasStream;
-        }
-
-        const { mimeType, ext } = pickVideoNoteMime();
-        const recorder = new MediaRecorder(recordStream, {
-          videoBitsPerSecond: 650_000,
+        const { recorderMime, mimeType, ext } = pickVideoNoteMime();
+        const recorderOptions: MediaRecorderOptions = {
+          videoBitsPerSecond: 750_000,
           audioBitsPerSecond: 64_000,
-        });
+          ...(recorderMime ? { mimeType: recorderMime } : {}),
+        };
+        const recorder = new MediaRecorder(stream, recorderOptions);
         recorderRef.current = recorder;
         chunksRef.current = [];
         canceledRef.current = false;
         pausedRef.current = false;
         activeMsRef.current = 0;
         lastTickAtRef.current = Date.now();
+        stopActionRef.current = 'preview';
 
         recorder.ondataavailable = (e) => {
           if (e.data && e.data.size > 0) {
@@ -200,19 +253,26 @@ export function VideoNoteRecorder({
         recorder.onstop = () => {
           const totalMs = Math.max(500, activeMsRef.current);
           const wasCanceled = canceledRef.current;
+          const action = stopActionRef.current;
           const chunks = [...chunksRef.current];
+          const actualMime = recorder.mimeType || mimeType;
           cleanupStreams();
           if (wasCanceled || chunks.length === 0) return;
 
-          const blob = new Blob(chunks, { type: mimeType });
+          const blob = new Blob(chunks, { type: actualMime });
           if (blob.size <= 0) return;
           const file = new File([blob], `video-note-${Date.now()}.${ext}`, {
-            type: mimeType,
+            type: actualMime,
           });
-          onRecordedRef.current(file, totalMs);
+          if (action === 'send') {
+            onRecordedRef.current(file, totalMs);
+          } else {
+            const url = URL.createObjectURL(blob);
+            setPreviewData({ file, url, durationMs: totalMs });
+          }
         };
 
-        recorder.start(200);
+        recorder.start(250);
         timerRef.current = window.setInterval(() => {
           const now = Date.now();
           if (!pausedRef.current) {
@@ -223,15 +283,18 @@ export function VideoNoteRecorder({
               recorder.state !== 'inactive'
             ) {
               canceledRef.current = false;
+              stopActionRef.current = 'preview';
               recorder.stop();
             }
           }
           lastTickAtRef.current = now;
         }, 80);
-      } catch {
+      } catch (err) {
         cleanupStreams();
         if (active) {
-          setErrorText(t.chat.cameraPermissionError);
+          setErrorText(
+            mapCameraError(err, t.chat.cameraPermissionError, locale),
+          );
         }
       }
     };
@@ -244,66 +307,104 @@ export function VideoNoteRecorder({
       active = false;
       window.clearTimeout(startId);
     };
-  }, [cleanupStreams, t.chat.cameraPermissionError]);
+  }, [cleanupStreams, captureEpoch, locale, previewData, t.chat.cameraPermissionError]);
 
-  const finishAndSend = useCallback(() => {
-    const rec = recorderRef.current;
-    if (rec && rec.state !== 'inactive') {
-      canceledRef.current = false;
-      rec.stop();
-    } else {
-      onCancel();
-    }
-  }, [onCancel]);
+  const finishRecording = useCallback(
+    (action: 'send' | 'preview') => {
+      const rec = recorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        canceledRef.current = false;
+        stopActionRef.current = action;
+        try {
+          rec.requestData?.();
+        } catch {
+          // Ignore browsers without requestData support.
+        }
+        rec.stop();
+      } else if (!previewData) {
+        onCancel();
+      }
+    },
+    [onCancel, previewData],
+  );
 
   useEffect(() => {
     if (autoSendRequested && !autoSentHandledRef.current) {
       autoSentHandledRef.current = true;
       const timer = window.setTimeout(() => {
-        finishAndSend();
+        finishRecording('send');
       }, 0);
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [autoSendRequested, finishAndSend]);
+  }, [autoSendRequested, finishRecording]);
 
   const handleSwitchCamera = async () => {
-    const nextMode: 'user' | 'environment' =
-      facingMode === 'user' ? 'environment' : 'user';
+    if (switchingCamera || previewData) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return;
     }
-    try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
+    const prevMode = facingModeRef.current;
+    const nextMode: 'user' | 'environment' =
+      prevMode === 'user' ? 'environment' : 'user';
+    const outStream = outputStreamRef.current;
+    if (!outStream) return;
+
+    setSwitchingCamera(true);
+    // Stop old video tracks BEFORE opening the opposite lens so mobile ISP releases hardware cleanly
+    for (const oldTrack of outStream.getVideoTracks()) {
+      outStream.removeTrack(oldTrack);
+      oldTrack.stop();
+    }
+
+    const requestVideoTrack = async (mode: 'user' | 'environment') =>
+      navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode: nextMode,
+          facingMode: { ideal: mode },
           width: { ideal: 480 },
           height: { ideal: 480 },
+          frameRate: { ideal: 30, max: 30 },
         },
       });
-      const oldRaw = rawStreamRef.current;
-      const oldVideoTracks = oldRaw?.getVideoTracks() ?? [];
+
+    try {
+      const nextStream = await requestVideoTrack(nextMode);
       const newVideoTrack = nextStream.getVideoTracks()[0];
       if (!newVideoTrack) {
         nextStream.getTracks().forEach((tr) => tr.stop());
-        return;
+        throw new Error('No video track returned');
       }
-      if (oldRaw) {
-        oldVideoTracks.forEach((tr) => {
-          oldRaw.removeTrack(tr);
-          tr.stop();
-        });
-        oldRaw.addTrack(newVideoTrack);
-      }
-      setFacingMode(nextMode);
+      outStream.addTrack(newVideoTrack);
       facingModeRef.current = nextMode;
+      setFacingMode(nextMode);
       const videoEl = liveVideoRef.current;
       if (videoEl) {
-        videoEl.srcObject = oldRaw ?? nextStream;
-        await videoEl.play().catch(() => {});
+        videoEl.srcObject = outStream;
+        await waitForVideoPlaying(videoEl);
       }
-    } catch {
-      // Keep active camera if device only exposes one lens.
+    } catch (err) {
+      showToast(
+        mapCameraError(err, t.chat.cameraPermissionError, locale),
+        'error',
+      );
+      // Restore previous camera lens if switch failed
+      try {
+        const revertStream = await requestVideoTrack(prevMode);
+        const revertTrack = revertStream.getVideoTracks()[0];
+        if (revertTrack && outputStreamRef.current) {
+          outputStreamRef.current.addTrack(revertTrack);
+          facingModeRef.current = prevMode;
+          setFacingMode(prevMode);
+          if (liveVideoRef.current) {
+            liveVideoRef.current.srcObject = outputStreamRef.current;
+            await waitForVideoPlaying(liveVideoRef.current);
+          }
+        }
+      } catch {
+        // Unable to re-acquire previous lens.
+      }
+    } finally {
+      setSwitchingCamera(false);
     }
   };
 
@@ -322,15 +423,35 @@ export function VideoNoteRecorder({
     }
   };
 
-  const progress = Math.min(1, durationMs / MAX_VIDEO_NOTE_MS);
+  const handleRetake = () => {
+    if (previewData?.url) {
+      URL.revokeObjectURL(previewData.url);
+    }
+    setPreviewData(null);
+    setDurationMs(0);
+    setPaused(false);
+    setCaptureEpoch((n) => n + 1);
+  };
+
+  const handleSendPreview = () => {
+    if (!previewData) return;
+    const { file, durationMs: dur, url } = previewData;
+    URL.revokeObjectURL(url);
+    setPreviewData(null);
+    onRecordedRef.current(file, dur);
+  };
+
+  const progress = previewData
+    ? 1
+    : Math.min(1, durationMs / MAX_VIDEO_NOTE_MS);
   const strokeDashoffset = RING_CIRCUMFERENCE * (1 - progress);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xl select-none">
       {errorText ? (
-        <div className="musey-spring-in flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl border border-white/15 bg-[var(--musey-glass-strong)] p-6 text-center shadow-2xl">
-          <AlertCircle className="h-10 w-10 text-[var(--musey-danger)]" />
-          <p className="text-xs font-medium text-white">{errorText}</p>
+        <div className="musey-spring-in flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl border border-white/15 bg-[var(--tg-bg-modal)] p-6 text-center shadow-2xl">
+          <AlertCircle className="h-10 w-10 text-[var(--tg-danger)]" />
+          <p className="text-xs font-medium text-[var(--tg-text-primary)]">{errorText}</p>
           <button
             type="button"
             onClick={() => {
@@ -338,7 +459,7 @@ export function VideoNoteRecorder({
               cleanupStreams();
               onCancel();
             }}
-            className="rounded-full bg-white/15 px-5 py-2 text-xs font-semibold text-white hover:bg-white/25"
+            className="rounded-full bg-[var(--tg-accent)] px-5 py-2 text-xs font-semibold text-white hover:opacity-90"
           >
             {t.common.close}
           </button>
@@ -372,7 +493,7 @@ export function VideoNoteRecorder({
                 cy={CIRCLE_SIZE / 2}
                 r={RING_RADIUS}
                 fill="none"
-                stroke={dragCancelRatio > 0.65 ? '#f43f5e' : 'var(--musey-accent)'}
+                stroke={dragCancelRatio > 0.65 ? '#f43f5e' : 'var(--tg-accent)'}
                 strokeWidth="5"
                 strokeLinecap="round"
                 strokeDasharray={RING_CIRCUMFERENCE}
@@ -382,28 +503,95 @@ export function VideoNoteRecorder({
             </svg>
 
             <div className="h-[224px] w-[224px] overflow-hidden rounded-full bg-black shadow-2xl ring-2 ring-white/20">
-              <video
-                ref={liveVideoRef}
-                autoPlay
-                muted
-                playsInline
-                className={`h-full w-full object-cover ${
-                  facingMode === 'user' ? '-scale-x-100' : ''
-                }`}
-              />
+              {previewData ? (
+                <video
+                  src={previewData.url}
+                  autoPlay
+                  loop
+                  playsInline
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <video
+                  ref={liveVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className={`h-full w-full object-cover ${
+                    facingMode === 'user' ? '-scale-x-100' : ''
+                  }`}
+                />
+              )}
             </div>
 
-            <div className="absolute -bottom-3 flex items-center gap-2 rounded-full bg-black/75 px-3 py-1 text-xs font-mono font-semibold text-white shadow-lg ring-1 ring-white/15 backdrop-blur-md">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  paused ? 'bg-amber-400' : 'animate-pulse bg-rose-500'
-                }`}
-              />
-              <span>{formatDurationMs(durationMs)} / 1:00</span>
+            {!previewData && hasMultipleCameras ? (
+              <button
+                type="button"
+                disabled={switchingCamera}
+                onClick={() => void handleSwitchCamera()}
+                aria-label={t.chat.switchCamera}
+                title={t.chat.switchCamera}
+                className="absolute top-2 right-2 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/65 text-white shadow-lg ring-1 ring-white/30 backdrop-blur-md transition-transform hover:scale-105 active:scale-90 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${switchingCamera ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : null}
+
+            <div className="absolute -bottom-3 flex items-center gap-2 rounded-full bg-black/75 px-3 py-1 font-mono text-xs font-semibold text-white shadow-lg ring-1 ring-white/15 backdrop-blur-md">
+              {previewData ? (
+                <span>
+                  {t.chat.videoNotePreviewTitle} ·{' '}
+                  {formatDurationMs(previewData.durationMs)}
+                </span>
+              ) : (
+                <>
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      paused ? 'bg-amber-400' : 'animate-pulse bg-rose-500'
+                    }`}
+                  />
+                  <span>{formatDurationMs(durationMs)} / 1:00</span>
+                </>
+              )}
             </div>
           </div>
 
-          {!locked ? (
+          {previewData ? (
+            <div className="mt-8 flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(previewData.url);
+                  setPreviewData(null);
+                  onCancel();
+                }}
+                aria-label={t.chat.cancelRecording}
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40 backdrop-blur-md hover:bg-rose-500/40"
+              >
+                <Trash2 className="h-5 w-5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRetake}
+                aria-label={t.chat.retakeVideoNote}
+                title={t.chat.retakeVideoNote}
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white ring-1 ring-white/20 backdrop-blur-md hover:bg-white/25"
+              >
+                <RotateCcw className="h-5 w-5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSendPreview}
+                aria-label={t.chat.sendMessage}
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--tg-accent)] text-white shadow-xl hover:opacity-95"
+              >
+                <Send className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : !locked ? (
             <div className="mt-8 flex flex-col items-center gap-3">
               <div
                 className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
@@ -418,7 +606,7 @@ export function VideoNoteRecorder({
               <div
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[11px] font-medium transition-all ${
                   dragLockRatio > 0.65
-                    ? 'scale-105 bg-[var(--musey-accent)] text-white shadow-lg'
+                    ? 'scale-105 bg-[var(--tg-accent)] text-white shadow-lg'
                     : 'bg-white/10 text-white/75 backdrop-blur-md'
                 }`}
               >
@@ -441,14 +629,17 @@ export function VideoNoteRecorder({
                 <Trash2 className="h-5 w-5" aria-hidden="true" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => void handleSwitchCamera()}
-                aria-label={t.chat.switchCamera}
-                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white ring-1 ring-white/20 backdrop-blur-md hover:bg-white/25"
-              >
-                <RefreshCw className="h-5 w-5" aria-hidden="true" />
-              </button>
+              {hasMultipleCameras ? (
+                <button
+                  type="button"
+                  disabled={switchingCamera}
+                  onClick={() => void handleSwitchCamera()}
+                  aria-label={t.chat.switchCamera}
+                  className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white ring-1 ring-white/20 backdrop-blur-md hover:bg-white/25 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-5 w-5" aria-hidden="true" />
+                </button>
+              ) : null}
 
               <button
                 type="button"
@@ -465,9 +656,19 @@ export function VideoNoteRecorder({
 
               <button
                 type="button"
-                onClick={finishAndSend}
+                onClick={() => finishRecording('preview')}
+                aria-label={t.chat.stopRecording}
+                title={t.chat.stopRecording}
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white ring-1 ring-white/20 backdrop-blur-md hover:bg-white/25"
+              >
+                <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => finishRecording('send')}
                 aria-label={t.chat.sendMessage}
-                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow-xl hover:opacity-95"
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--tg-accent)] text-white shadow-xl hover:opacity-95"
               >
                 <Send className="h-5 w-5" aria-hidden="true" />
               </button>

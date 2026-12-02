@@ -184,7 +184,17 @@ export const profileThemeSchema = z.object({
     'music',
   ]),
   patternEmoji: z.string().trim().max(16).default('✨'),
+  patternOpacity: z.number().min(0).max(0.85).optional(),
+  nameColor: z.string().trim().max(32).nullable().optional(),
+  statusEmoji: z.string().trim().max(16).nullable().optional(),
+  coverUrl: z.string().trim().max(512).nullable().optional(),
+  firstName: z.string().trim().max(32).nullable().optional(),
+  lastName: z.string().trim().max(32).nullable().optional(),
   cardStyle: z.enum(['glass', 'solid', 'gradient']).default('glass'),
+});
+
+export const reorderProfilePhotosSchema = z.object({
+  photoIds: z.array(z.string().uuid()).min(1).max(30),
 });
 
 export const updateProfileSchema = z

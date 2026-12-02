@@ -332,6 +332,8 @@ export interface TranslationDictionary {
     deleteSelectedPartialNotice: string;
     copySelectedAction: string;
     copiedMultipleNotice: string;
+    moreActionsAria: string;
+    searchInChat: string;
   };
   contacts: {
     title: string;
@@ -668,6 +670,7 @@ export interface TranslationDictionary {
     disableVideo: string;
     minimizeCall: string;
     expandCall: string;
+    switchCamera: string;
   };
   appearance: {
     presetsTitle: string;
@@ -740,6 +743,27 @@ export interface TranslationDictionary {
       solid: string;
       gradient: string;
     };
+    firstNameLabel: string;
+    lastNameLabel: string;
+    statusEmojiLabel: string;
+    nameColorLabel: string;
+    customColorLabel: string;
+    patternOpacityLabel: string;
+    uploadCoverBtn: string;
+    removeCoverBtn: string;
+    usernameAvailable: string;
+    usernameTaken: string;
+    usernameChecking: string;
+    unsavedChangesNotice: string;
+    mediaTab: string;
+    filesTab: string;
+    linksTab: string;
+    voiceTab: string;
+    sharedGroupsTab: string;
+    movePhotoLeft: string;
+    movePhotoRight: string;
+    moreBtn: string;
+    tabEmptyNotice: string;
   };
 }
 

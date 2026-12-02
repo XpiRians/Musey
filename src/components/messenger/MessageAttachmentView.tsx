@@ -145,6 +145,7 @@ export function MessageAttachmentView({
       <VideoNotePlayer
         attachment={attachment}
         compactTimestamp={compactTimestamp}
+        onPlaybackChange={onVoicePlaybackChange}
       />
     );
   }

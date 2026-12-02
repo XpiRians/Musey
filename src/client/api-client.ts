@@ -624,6 +624,28 @@ export function deleteProfilePhotoApi(photoId: string) {
   });
 }
 
+export function reorderProfilePhotosApi(photoIds: string[]) {
+  return requestApi<UserProfile>('/api/v1/profiles/photos', {
+    method: 'PATCH',
+    body: JSON.stringify({ photoIds }),
+  });
+}
+
+export function uploadProfileCoverApi(file: File) {
+  const form = new FormData();
+  form.append('file', file);
+  return requestApi<UserProfile>('/api/v1/profiles/cover', {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export function deleteProfileCoverApi() {
+  return requestApi<UserProfile>('/api/v1/profiles/cover', {
+    method: 'DELETE',
+  });
+}
+
 export function touchLastSeenApi() {
   return requestApi<{ updated: true }>('/api/v1/profiles/presence', {
     method: 'POST',

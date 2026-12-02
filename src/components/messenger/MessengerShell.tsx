@@ -3,13 +3,17 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
+  Ban,
   Bell,
   BellOff,
   Loader2,
   Megaphone,
   MessageSquare,
   Moon,
+  MoreVertical,
   PanelRight,
   Phone,
   Pin,
@@ -19,6 +23,7 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Trash2,
   User,
   Users,
   Video,
@@ -90,10 +95,12 @@ import {
   toggleTwoStateColorScheme,
   useColorSchemeState,
 } from '@/client/theme';
+import { useSwipeBack } from '@/client/use-swipe-back';
 import { formatText, translateApiError } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 import { MuseyLogo } from '@/components/brand/MuseyLogo';
 import { ModalDialog } from '@/components/common/ModalDialog';
+import { TgContextMenu, type TgContextMenuItem } from '@/components/common/TgContextMenu';
 import { useToast } from '@/components/common/TgToast';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { CallOverlay } from './CallOverlay';
@@ -103,6 +110,7 @@ import { CommunityManageModal } from './CommunityManageModal';
 import { ContactsWorkspace } from './ContactsWorkspace';
 import { ConversationSidebar } from './ConversationSidebar';
 import { CreateCommunityModal } from './CreateCommunityModal';
+import type { ActiveVoicePlaybackControl } from './VoiceMessagePlayer';
 import { InspectorDrawer } from './InspectorDrawer';
 import { NavRail } from './NavRail';
 import { NotificationsWorkspace } from './NotificationsWorkspace';
@@ -265,6 +273,15 @@ export function MessengerShell({
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [chatFolders, setChatFolders] = useState<ChatFolderDto[]>([]);
   const [typingByConvId, setTypingByConvId] = useState<Record<string, boolean>>({});
+  const [globalPlayback, setGlobalPlayback] =
+    useState<ActiveVoicePlaybackControl | null>(null);
+  const [headerMenuAnchor, setHeaderMenuAnchor] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [confirmHeaderDeleteConv, setConfirmHeaderDeleteConv] =
+    useState<ConversationSummary | null>(null);
+  const [headerDeleteBusy, setHeaderDeleteBusy] = useState(false);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -332,10 +349,12 @@ export function MessengerShell({
     readStoredAppearance(),
   );
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [settingsReturnSection, setSettingsReturnSection] = useState<
+    'profile' | null
+  >(null);
   const [activeCall, setActiveCall] = useState<CallSessionDto | null>(null);
   const [callBannerError, setCallBannerError] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
-  const [backSwipeX, setBackSwipeX] = useState(0);
   const [peerTypingConvId, setPeerTypingConvId] = useState<string | null>(null);
   const [videoNoteSession, setVideoNoteSession] = useState<{
     conversationId: string;
@@ -346,7 +365,10 @@ export function MessengerShell({
     onRecorded: (file: File, durationMs: number) => void;
   } | null>(null);
   const activeCallRef = useRef<CallSessionDto | null>(null);
-  const mobileBackSwipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+  const pushedNavDepthRef = useRef(0);
+  const poppingFromHistoryRef = useRef(false);
+  const ignoreNextPopCountRef = useRef(0);
+  const navBackHandlerRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -1374,6 +1396,7 @@ export function MessengerShell({
 
   const handleSelectSection = useCallback(
     (section: NavSection) => {
+      setSettingsReturnSection(null);
       setActiveSection(section);
       if (section !== 'chats') {
         setMobilePane('workspace');
@@ -1386,6 +1409,121 @@ export function MessengerShell({
     },
     [refreshContacts, refreshNotifications],
   );
+
+  const hasTopModalOverlay = Boolean(
+    confirmHeaderDeleteConv ||
+      profileModalUserId ||
+      commentsPost ||
+      manageCommunityOpen ||
+      createCommunityMode ||
+      newChatOpen ||
+      inspectorOpen ||
+      activeCall,
+  );
+
+  const handleNavigateBack = useCallback(() => {
+    if (confirmHeaderDeleteConv) {
+      setConfirmHeaderDeleteConv(null);
+      return;
+    }
+    if (profileModalUserId) {
+      setProfileModalUserId(null);
+      return;
+    }
+    if (commentsPost) {
+      setCommentsPost(null);
+      return;
+    }
+    if (manageCommunityOpen) {
+      setManageCommunityOpen(false);
+      return;
+    }
+    if (createCommunityMode) {
+      setCreateCommunityMode(null);
+      return;
+    }
+    if (newChatOpen) {
+      setNewChatOpen(false);
+      return;
+    }
+    if (inspectorOpen) {
+      setInspectorOpen(false);
+      return;
+    }
+    if (activeSection === 'settings' && settingsReturnSection === 'profile') {
+      setSettingsReturnSection(null);
+      setActiveSection('profile');
+      return;
+    }
+    setMobilePane('list');
+  }, [
+    activeSection,
+    commentsPost,
+    confirmHeaderDeleteConv,
+    createCommunityMode,
+    inspectorOpen,
+    manageCommunityOpen,
+    newChatOpen,
+    profileModalUserId,
+    settingsReturnSection,
+  ]);
+
+  useEffect(() => {
+    navBackHandlerRef.current = handleNavigateBack;
+  }, [handleNavigateBack]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (ignoreNextPopCountRef.current > 0) {
+        ignoreNextPopCountRef.current -= 1;
+        return;
+      }
+      poppingFromHistoryRef.current = true;
+      pushedNavDepthRef.current = Math.max(0, pushedNavDepthRef.current - 1);
+      navBackHandlerRef.current();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navDepth =
+    (mobilePane === 'workspace' ? 1 : 0) +
+    (activeSection === 'settings' && settingsReturnSection === 'profile'
+      ? 1
+      : 0) +
+    (inspectorOpen ? 1 : 0) +
+    (profileModalUserId ? 1 : 0) +
+    (manageCommunityOpen ? 1 : 0) +
+    (commentsPost ? 1 : 0) +
+    (newChatOpen ? 1 : 0) +
+    (createCommunityMode ? 1 : 0) +
+    (confirmHeaderDeleteConv ? 1 : 0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (poppingFromHistoryRef.current) {
+      poppingFromHistoryRef.current = false;
+      pushedNavDepthRef.current = navDepth;
+      return;
+    }
+    if (navDepth > pushedNavDepthRef.current) {
+      for (let d = pushedNavDepthRef.current + 1; d <= navDepth; d += 1) {
+        window.history.pushState({ museyDepth: d }, '');
+      }
+      pushedNavDepthRef.current = navDepth;
+    } else if (navDepth < pushedNavDepthRef.current) {
+      const delta = pushedNavDepthRef.current - navDepth;
+      ignoreNextPopCountRef.current += delta;
+      pushedNavDepthRef.current = navDepth;
+      window.history.go(-delta);
+    }
+  }, [navDepth]);
+
+  const workspaceSwipeBack = useSwipeBack({
+    enabled: mobilePane === 'workspace' && !hasTopModalOverlay,
+    onBack: handleNavigateBack,
+  });
 
   const handleSelectConversation = useCallback((conversationId: string) => {
     setSelectedConversationId(conversationId);
@@ -1990,6 +2128,27 @@ export function MessengerShell({
           onOpenProfile={setProfileModalUserId}
           unreadNotifications={unreadNotificationsCount}
           searchInputRef={searchInputRef}
+          globalPlayback={globalPlayback}
+          onJumpToPlayback={() => {
+            if (!globalPlayback?.conversationId) return;
+            const targetConvId = globalPlayback.conversationId;
+            const targetMsgId = globalPlayback.messageId;
+            setActiveSection('chats');
+            setSelectedConversationId(targetConvId);
+            setMobilePane('workspace');
+            if (targetMsgId) {
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('musey:scroll-to-message', {
+                    detail: {
+                      conversationId: targetConvId,
+                      messageId: targetMsgId,
+                    },
+                  }),
+                );
+              }, 80);
+            }
+          }}
         />
 
         <div
@@ -2049,52 +2208,26 @@ export function MessengerShell({
           }`}
         />
 
+        {workspaceSwipeBack.dragX > 0 ? (
+          <div
+            aria-hidden="true"
+            style={{
+              opacity: Math.max(
+                0,
+                0.28 * (1 - Math.min(1, workspaceSwipeBack.dragX / 320)),
+              ),
+            }}
+            className="pointer-events-none fixed inset-0 z-10 bg-black md:hidden"
+          />
+        ) : null}
+
         <main
-          onTouchStart={(e) => {
-            const touch = e.touches[0];
-            if (mobilePane === 'workspace' && touch && touch.clientX <= 32) {
-              mobileBackSwipeRef.current = {
-                x: touch.clientX,
-                y: touch.clientY,
-                active: false,
-              };
-            } else {
-              mobileBackSwipeRef.current = null;
-            }
-          }}
-          onTouchMove={(e) => {
-            const start = mobileBackSwipeRef.current;
-            if (!start) return;
-            const touch = e.touches[0];
-            if (!touch) return;
-            const dx = touch.clientX - start.x;
-            const dy = Math.abs(touch.clientY - start.y);
-            if (!start.active) {
-              if (dx > 12 && dx > dy * 1.4) {
-                start.active = true;
-              } else if (dy > 14) {
-                mobileBackSwipeRef.current = null;
-                setBackSwipeX(0);
-                return;
-              }
-            }
-            if (start.active && dx > 0) {
-              setBackSwipeX(Math.min(320, dx));
-            }
-          }}
-          onTouchEnd={() => {
-            const start = mobileBackSwipeRef.current;
-            mobileBackSwipeRef.current = null;
-            if (start?.active && backSwipeX >= 92) {
-              setMobilePane('list');
-            }
-            setBackSwipeX(0);
-          }}
+          {...workspaceSwipeBack.handlers}
           style={
-            backSwipeX > 0
+            workspaceSwipeBack.dragX > 0
               ? {
-                  transform: `translateX(${backSwipeX}px)`,
-                  transition: 'none',
+                  transform: `translate3d(${workspaceSwipeBack.dragX}px, 0, 0)`,
+                  transition: workspaceSwipeBack.isDragging ? 'none' : undefined,
                 }
               : undefined
           }
@@ -2108,7 +2241,7 @@ export function MessengerShell({
             <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
-                onClick={() => setMobilePane('list')}
+                onClick={handleNavigateBack}
                 aria-label={t.chat.backToConversations}
                 className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
               >
@@ -2335,7 +2468,7 @@ export function MessengerShell({
                     }
                     title={t.calls.startVideoCall}
                     aria-label={t.calls.startVideoCall}
-                    className="hidden h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-accent)] disabled:opacity-45 sm:inline-flex"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-accent)] disabled:opacity-45"
                   >
                     <Video className="h-[18px] w-[18px]" aria-hidden="true" />
                   </button>
@@ -2356,10 +2489,30 @@ export function MessengerShell({
                   type="button"
                   onClick={() => setManageCommunityOpen(true)}
                   aria-label={t.community.manageInfoAria}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] sm:px-3"
                 >
                   <Settings className="h-4 w-4" aria-hidden="true" />
                   <span className="hidden sm:inline">{t.community.infoTab}</span>
+                </button>
+              ) : null}
+
+              {activeSection === 'chats' && activeConversation ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setHeaderMenuAnchor({
+                      x: rect.right - 216,
+                      y: rect.bottom + 6,
+                    });
+                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(headerMenuAnchor)}
+                  aria-label={t.chat.moreActionsAria}
+                  title={t.chat.moreActionsAria}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+                >
+                  <MoreVertical className="h-[18px] w-[18px]" aria-hidden="true" />
                 </button>
               ) : null}
 
@@ -2387,7 +2540,11 @@ export function MessengerShell({
                 onClick={() => setInspectorOpen((prev) => !prev)}
                 aria-expanded={inspectorOpen}
                 aria-label={t.nav.toggleInspector}
-                className={`hidden h-9 items-center gap-2 rounded-full px-3 text-xs font-medium transition-colors md:inline-flex ${
+                className={`inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-xs font-medium transition-colors sm:px-3 ${
+                  activeSection === 'chats' && activeConversation
+                    ? 'hidden md:inline-flex'
+                    : ''
+                } ${
                   inspectorOpen
                     ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
                     : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
@@ -2415,6 +2572,7 @@ export function MessengerShell({
                 profile={profile}
                 onProfileUpdated={setProfile}
                 onOpenPrivacySettings={() => {
+                  setSettingsReturnSection('profile');
                   setSettingsTab('privacy');
                   setActiveSection('settings');
                 }}
@@ -2545,6 +2703,7 @@ export function MessengerShell({
                     return { ...prev, autoSendRequested: true };
                   })
                 }
+                onGlobalPlaybackChange={setGlobalPlayback}
               />
             ) : (
               <div className="musey-scroll flex flex-1 flex-col items-center justify-center p-6">
@@ -2813,6 +2972,19 @@ export function MessengerShell({
             ? contacts.some((c) => c.contactUserId === profileModalUserId)
             : undefined
         }
+        directConversationId={
+          profileModalUserId
+            ? (conversations.find(
+                (c) => c.type === 'direct' && c.peer?.id === profileModalUserId,
+              )?.id ?? null)
+            : null
+        }
+        isMuted={Boolean(
+          profileModalUserId &&
+            conversations.find(
+              (c) => c.type === 'direct' && c.peer?.id === profileModalUserId,
+            )?.isMuted,
+        )}
         refreshVersion={profileSyncVersion}
         onClose={() => setProfileModalUserId(null)}
         onStartChat={handleStartDirectChat}
@@ -2821,6 +2993,7 @@ export function MessengerShell({
         }
         onToggleContact={handleToggleContact}
         onToggleBlock={handleToggleBlock}
+        onToggleMuteConversation={handleToggleChatMute}
       />
 
       {activeCall ? (
@@ -2896,6 +3069,165 @@ export function MessengerShell({
           onCommentAdded={() => setSyncVersion((prev) => prev + 1)}
         />
       ) : null}
+
+      {activeSection === 'chats' && activeConversation ? (() => {
+        const isDirect = Boolean(activeConversation.peer);
+        const peerId = activeConversation.peer?.id ?? null;
+        const peerIsBlocked = peerId ? blockedUserIdSet.has(peerId) : false;
+        const headerItems: TgContextMenuItem[] = [
+          {
+            id: 'search-chat',
+            label: t.chat.searchInChat,
+            icon: Search,
+            onSelect: () => {
+              window.dispatchEvent(
+                new CustomEvent('musey:toggle-chat-search', {
+                  detail: activeConversation.id,
+                }),
+              );
+            },
+          },
+          {
+            id: 'pin-chat',
+            label: activeConversation.isPinned ? t.chat.unpinChat : t.chat.pinChat,
+            icon: activeConversation.isPinned ? PinOff : Pin,
+            onSelect: () =>
+              void handleToggleChatPin(
+                activeConversation.id,
+                Boolean(activeConversation.isPinned),
+              ),
+          },
+          {
+            id: 'mute-chat',
+            label: activeConversation.isMuted ? t.chat.unmuteChat : t.chat.muteChat,
+            icon: activeConversation.isMuted ? Bell : BellOff,
+            onSelect: () =>
+              void handleToggleChatMute(
+                activeConversation.id,
+                Boolean(activeConversation.isMuted),
+              ),
+          },
+          {
+            id: 'archive-chat',
+            label: activeConversation.isArchived
+              ? t.sidebar.unarchiveChatsAction
+              : t.sidebar.archiveChatsAction,
+            icon: activeConversation.isArchived ? ArchiveRestore : Archive,
+            onSelect: () =>
+              void handleToggleChatArchive(
+                activeConversation.id,
+                Boolean(activeConversation.isArchived),
+              ),
+          },
+          ...(isDirect && peerId
+            ? [
+                {
+                  id: 'view-profile',
+                  label: t.chat.viewProfile,
+                  icon: User,
+                  onSelect: () => setProfileModalUserId(peerId),
+                },
+              ]
+            : [
+                {
+                  id: 'community-info',
+                  label: t.community.infoTab,
+                  icon: Settings,
+                  onSelect: () => setManageCommunityOpen(true),
+                },
+              ]),
+          {
+            id: 'toggle-inspector',
+            label: t.nav.inspector,
+            icon: PanelRight,
+            onSelect: () => setInspectorOpen((prev) => !prev),
+          },
+          ...(isDirect && peerId
+            ? [
+                {
+                  id: 'toggle-block',
+                  label: peerIsBlocked
+                    ? t.profileModal.unblockUser
+                    : t.profileModal.blockUser,
+                  icon: Ban,
+                  danger: !peerIsBlocked,
+                  onSelect: () => void handleToggleBlock(peerId, peerIsBlocked),
+                },
+              ]
+            : []),
+          {
+            id: 'delete-chat',
+            label: t.sidebar.deleteChatAction,
+            icon: Trash2,
+            danger: true,
+            onSelect: () => setConfirmHeaderDeleteConv(activeConversation),
+          },
+        ];
+
+        return (
+          <TgContextMenu
+            open={Boolean(headerMenuAnchor)}
+            anchor={headerMenuAnchor}
+            items={headerItems}
+            onClose={() => setHeaderMenuAnchor(null)}
+            ariaLabel={t.chat.moreActionsAria}
+          />
+        );
+      })() : null}
+
+      <ModalDialog
+        open={Boolean(confirmHeaderDeleteConv)}
+        onClose={() => setConfirmHeaderDeleteConv(null)}
+        title={t.sidebar.deleteChatConfirmTitle}
+        closeLabel={t.common.close}
+      >
+        {confirmHeaderDeleteConv ? (
+          <div className="space-y-4">
+            <p className="text-sm text-[var(--tg-text-secondary)]">
+              {confirmHeaderDeleteConv.type === 'direct'
+                ? t.sidebar.deleteChatConfirmDesc
+                : formatText(t.sidebar.leaveCommunityConfirmDesc, {
+                    title: confirmHeaderDeleteConv.title,
+                  })}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmHeaderDeleteConv(null)}
+                className="inline-flex h-9 items-center rounded-xl border border-[var(--tg-border-strong)] bg-[var(--tg-bg-elevated)] px-3.5 text-xs font-medium text-[var(--tg-text-primary)] hover:bg-[var(--tg-bg-hover)]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={headerDeleteBusy}
+                onClick={async () => {
+                  const target = confirmHeaderDeleteConv;
+                  if (!target || headerDeleteBusy) return;
+                  setHeaderDeleteBusy(true);
+                  try {
+                    const res = await handleDeleteConversation(target.id);
+                    if (res.ok) {
+                      setConfirmHeaderDeleteConv(null);
+                      setMobilePane('list');
+                    } else if (res.error) {
+                      showToast(res.error, 'error');
+                    }
+                  } finally {
+                    setHeaderDeleteBusy(false);
+                  }
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--tg-danger)] px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                {headerDeleteBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : null}
+                <span>{t.sidebar.deleteChatAction}</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
     </div>
   );
 }

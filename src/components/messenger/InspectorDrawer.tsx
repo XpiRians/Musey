@@ -1,8 +1,9 @@
 'use client';
 
-import { CheckCircle2, Circle, Layers, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Circle, Layers, X } from 'lucide-react';
 import type { StageProgressItem } from '@/contracts';
 import type { HealthResponseData } from '@/client/api-client';
+import { useSwipeBack } from '@/client/use-swipe-back';
 import { useI18n } from '@/i18n/I18nProvider';
 
 interface InspectorDrawerProps {
@@ -19,6 +20,10 @@ export function InspectorDrawer({
   stages,
 }: InspectorDrawerProps) {
   const { t } = useI18n();
+  const { dragX, isDragging, handlers } = useSwipeBack({
+    enabled: open,
+    onBack: onClose,
+  });
 
   if (!open) {
     return null;
@@ -27,15 +32,32 @@ export function InspectorDrawer({
   return (
     <aside
       aria-label={t.inspector.title}
-      className="musey-theme-transition fixed inset-y-0 right-0 z-30 flex w-[min(92dvw,340px)] flex-col border-l border-[var(--musey-border)] bg-[var(--musey-bg-surface)] shadow-2xl xl:static xl:z-auto xl:w-[328px] xl:shrink-0 xl:shadow-none"
+      {...handlers}
+      style={
+        dragX > 0
+          ? {
+              transform: `translate3d(${dragX}px, 0, 0)`,
+              transition: isDragging ? 'none' : undefined,
+            }
+          : undefined
+      }
+      className="musey-theme-transition musey-msg-recv fixed inset-0 z-40 flex w-full flex-col border-l border-[var(--tg-border)] bg-[var(--tg-bg-surface)] pt-safe pb-safe shadow-2xl md:inset-y-0 md:left-auto md:w-[340px] xl:static xl:z-auto xl:w-[328px] xl:shrink-0 xl:shadow-none"
     >
-      <div className="flex h-15 items-center justify-between border-b border-[var(--musey-border)] px-4">
+      <div className="tg-header-surface flex h-14 items-center justify-between border-b border-[var(--tg-border)] px-3 sm:h-15 sm:px-4">
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.inspector.close}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--tg-text-secondary)] hover:bg-[var(--tg-bg-hover)] hover:text-[var(--tg-text-primary)] md:hidden"
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
           <Layers
-            className="h-4 w-4 text-[var(--musey-accent)]"
+            className="h-4 w-4 text-[var(--tg-accent)]"
             aria-hidden="true"
           />
-          <h2 className="text-sm font-semibold text-[var(--musey-text-primary)]">
+          <h2 className="text-sm font-semibold text-[var(--tg-text-primary)]">
             {t.inspector.title}
           </h2>
         </div>
@@ -43,7 +65,7 @@ export function InspectorDrawer({
           type="button"
           onClick={onClose}
           aria-label={t.inspector.close}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+          className="hidden h-9 w-9 items-center justify-center rounded-lg text-[var(--tg-text-secondary)] hover:bg-[var(--tg-bg-hover)] hover:text-[var(--tg-text-primary)] md:inline-flex"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

@@ -256,6 +256,7 @@
 html,
 body {
   block-size: 100%;
+  overscroll-behavior-x: none;
   background-color: var(--tg-bg-canvas);
   color: var(--tg-text-primary);
   font-family: var(--tg-font-sans);

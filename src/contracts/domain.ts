@@ -50,6 +50,12 @@ export interface ProfileThemeSettings {
   bannerColor: string;
   pattern: ProfileBannerPattern;
   patternEmoji: string;
+  patternOpacity?: number;
+  nameColor?: string | null;
+  statusEmoji?: string | null;
+  coverUrl?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
   cardStyle: ProfileCardStyle;
 }
 

@@ -8,6 +8,7 @@ import {
   Minimize2,
   Phone,
   PhoneOff,
+  RefreshCw,
   Video,
   VideoOff,
   Volume2,
@@ -58,6 +59,8 @@ export function CallOverlay({
   const [micMuted, setMicMuted] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(Boolean(call.hasVideo));
+  const [callFacingMode, setCallFacingMode] = useState<'user' | 'environment'>('user');
+  const [switchingCamera, setSwitchingCamera] = useState(false);
   const [peerVideoEnabled, setPeerVideoEnabled] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -67,6 +70,8 @@ export function CallOverlay({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const prewarmedStreamRef = useRef<MediaStream | null>(null);
+  const callFacingModeRef = useRef<'user' | 'environment'>('user');
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const channelRef = useRef<ReturnType<
     ReturnType<typeof getSupabaseBrowserClient>['channel']
@@ -93,6 +98,10 @@ export function CallOverlay({
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
+    }
+    if (prewarmedStreamRef.current) {
+      prewarmedStreamRef.current.getTracks().forEach((track) => track.stop());
+      prewarmedStreamRef.current = null;
     }
     remoteStreamRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
@@ -195,26 +204,33 @@ export function CallOverlay({
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('MEDIA_UNSUPPORTED');
     }
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: withVideo
-          ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
-          : false,
-      });
-    } catch (err) {
-      if (withVideo) {
-        // Fallback to audio-only if camera failed/denied
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        setVideoEnabled(false);
-        setMediaError(t.calls.cameraFallbackNotice);
-      } else {
-        throw err;
+    let stream: MediaStream | null = prewarmedStreamRef.current;
+    prewarmedStreamRef.current = null;
+
+    if (!stream || !stream.getTracks().some((tItem) => tItem.readyState === 'live')) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: withVideo
+            ? {
+                facingMode: { ideal: callFacingModeRef.current },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+              }
+            : false,
+        });
+      } catch (err) {
+        if (withVideo) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          setVideoEnabled(false);
+          setMediaError(t.calls.cameraFallbackNotice);
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -473,15 +489,106 @@ export function CallOverlay({
     if (busyAction) return;
     setBusyAction(true);
     setMediaError(null);
+    // Unlock audio element & request user media directly within mobile touch gesture
+    if (remoteAudioRef.current) {
+      try {
+        await remoteAudioRef.current.play().catch(() => {});
+      } catch {
+        // Ignore silent autoplay unlock attempt.
+      }
+    }
+    if (navigator.mediaDevices?.getUserMedia && !prewarmedStreamRef.current) {
+      try {
+        prewarmedStreamRef.current = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: call.hasVideo
+            ? {
+                facingMode: { ideal: callFacingModeRef.current },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+              }
+            : false,
+        });
+      } catch {
+        if (call.hasVideo) {
+          try {
+            prewarmedStreamRef.current = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+            });
+            setVideoEnabled(false);
+            setMediaError(t.calls.cameraFallbackNotice);
+          } catch {
+            // attachLocalTracks handles permission fallback if needed.
+          }
+        }
+      }
+    }
     try {
       const res = await updateCallActionApi(call.id, 'accept');
       if (res.ok) {
         onCallUpdated(res.data);
       } else {
+        prewarmedStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+        prewarmedStreamRef.current = null;
         setMediaError(res.error.message);
       }
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleSwitchCallCamera = async () => {
+    if (switchingCamera || !videoEnabled) return;
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    const prevMode = callFacingModeRef.current;
+    const nextMode: 'user' | 'environment' =
+      prevMode === 'user' ? 'environment' : 'user';
+    const localStream = localStreamRef.current;
+    if (!localStream) return;
+
+    setSwitchingCamera(true);
+    for (const oldTrack of localStream.getVideoTracks()) {
+      localStream.removeTrack(oldTrack);
+      oldTrack.stop();
+    }
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: nextMode },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+      });
+      const newTrack = camStream.getVideoTracks()[0];
+      if (!newTrack) {
+        camStream.getTracks().forEach((tr) => tr.stop());
+        throw new Error('NO_CAMERA_TRACK');
+      }
+      localStream.addTrack(newTrack);
+      callFacingModeRef.current = nextMode;
+      setCallFacingMode(nextMode);
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStream;
+      }
+      const pc = pcRef.current;
+      if (pc) {
+        const videoSender = pc
+          .getSenders()
+          .find((s) => s.track?.kind === 'video' || !s.track);
+        if (videoSender) {
+          await videoSender.replaceTrack(newTrack);
+        } else {
+          pc.addTrack(newTrack, localStream);
+        }
+      }
+    } catch {
+      setMediaError(t.calls.cameraFallbackNotice);
+    } finally {
+      setSwitchingCamera(false);
     }
   };
 
@@ -620,11 +727,11 @@ export function CallOverlay({
       role="dialog"
       aria-modal="true"
       aria-label={t.calls.callTitle}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-2xl"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-2xl sm:p-4"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline />
 
-      <div className="relative flex w-full max-w-md flex-col items-center overflow-hidden rounded-[2rem] border border-white/20 bg-gradient-to-b from-slate-900/90 via-slate-900/80 to-indigo-950/90 p-6 text-white shadow-[0_32px_96px_-20px_rgba(0,0,0,0.75)] ring-1 ring-white/15 backdrop-blur-2xl musey-spring-in">
+      <div className="relative flex h-[100dvh] w-full flex-col items-center justify-between overflow-hidden bg-gradient-to-b from-slate-900/95 via-slate-900/90 to-indigo-950/95 px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-white shadow-[0_32px_96px_-20px_rgba(0,0,0,0.75)] ring-1 ring-white/15 backdrop-blur-2xl sm:h-auto sm:max-w-md sm:rounded-[2rem] sm:border sm:border-white/20 sm:p-6 musey-spring-in">
         {peerProfile?.avatarUrl ? (
           <div
             aria-hidden="true"
@@ -665,7 +772,9 @@ export function CallOverlay({
                   autoPlay
                   muted
                   playsInline
-                  className="absolute right-3 bottom-3 h-24 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-lg"
+                  className={`absolute right-3 bottom-3 h-24 w-20 rounded-2xl border border-white/30 bg-black object-cover shadow-lg ${
+                    callFacingMode === 'user' ? '-scale-x-100' : ''
+                  }`}
                 />
               ) : null}
             </div>
@@ -692,7 +801,9 @@ export function CallOverlay({
                   autoPlay
                   muted
                   playsInline
-                  className="mt-4 h-28 w-28 rounded-full border-2 border-white/30 bg-black object-cover shadow-lg"
+                  className={`mt-4 h-28 w-28 rounded-full border-2 border-white/30 bg-black object-cover shadow-lg ${
+                    callFacingMode === 'user' ? '-scale-x-100' : ''
+                  }`}
                 />
               ) : null}
             </div>
@@ -800,6 +911,22 @@ export function CallOverlay({
                   <VideoOff className="h-5 w-5" aria-hidden="true" />
                 )}
               </button>
+
+              {videoEnabled ? (
+                <button
+                  type="button"
+                  disabled={switchingCamera}
+                  onClick={() => void handleSwitchCallCamera()}
+                  aria-label={t.calls.switchCamera}
+                  title={t.calls.switchCamera}
+                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white hover:bg-white/20 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-5 w-5 ${switchingCamera ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              ) : null}
 
               <button
                 type="button"

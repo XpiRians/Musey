@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { useSwipeBack } from '@/client/use-swipe-back';
 
 interface ModalDialogProps {
   open: boolean;
@@ -25,6 +26,15 @@ export function ModalDialog({
   const onCloseRef = useRef(onClose);
   const dragStartYRef = useRef<number | null>(null);
   const [sheetDragY, setSheetDragY] = useState(0);
+
+  const handleCloseDialog = useCallback(() => {
+    dialogRef.current?.close();
+  }, []);
+
+  const { dragX, isDragging, handlers: swipeBackHandlers } = useSwipeBack({
+    enabled: open,
+    onBack: handleCloseDialog,
+  });
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -97,15 +107,23 @@ export function ModalDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      {...swipeBackHandlers}
       style={
-        sheetDragY > 0
+        dragX > 0
           ? {
-              transform: `translateY(${sheetDragY}px)`,
-              transition: 'none',
+              transform: `translate3d(${dragX}px, 0, 0)`,
+              transition: isDragging
+                ? 'none'
+                : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
             }
-          : {
-              transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }
+          : sheetDragY > 0
+            ? {
+                transform: `translateY(${sheetDragY}px)`,
+                transition: 'none',
+              }
+            : {
+                transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }
       }
       className="musey-dialog tg-modal-surface musey-theme-transition"
       {...({ closedby: 'any' } as Record<string, string>)}

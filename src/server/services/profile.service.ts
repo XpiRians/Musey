@@ -1004,3 +1004,200 @@ export async function removeOwnAvatar(
     data: mapProfileRow(data as ProfileRow, photos),
   };
 }
+
+export async function reorderProfilePhotos(
+  supabase: SupabaseClient,
+  userId: string,
+  photoIds: string[],
+): Promise<ServiceResult<UserProfile> | ServiceFailure> {
+  const uniqueIds = Array.from(new Set(photoIds));
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Provide at least one photo ID to reorder.',
+    };
+  }
+
+  for (let idx = 0; idx < uniqueIds.length; idx += 1) {
+    const { error } = await supabase
+      .from('profile_photos')
+      .update({ sort_order: idx + 1 })
+      .eq('id', uniqueIds[idx])
+      .eq('user_id', userId);
+    if (error) {
+      return {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        message: 'Could not reorder profile photos.',
+        details: error.message,
+      };
+    }
+  }
+
+  const refreshed = await getOwnProfile(supabase, userId);
+  if (!refreshed) {
+    return { ok: false, code: 'NOT_FOUND', message: 'Profile not found.' };
+  }
+  return { ok: true, data: refreshed };
+}
+
+export async function uploadProfileCover(
+  supabase: SupabaseClient,
+  userId: string,
+  file: File,
+): Promise<ServiceResult<UserProfile> | ServiceFailure> {
+  if (file.size <= 0 || file.size > MAX_AVATAR_BYTES) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Cover image must be between 1 byte and 2 MB.',
+    };
+  }
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const detected = detectImageType(bytes);
+  if (!detected) {
+    return {
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Unsupported image format. Upload JPEG, PNG, or WebP.',
+    };
+  }
+
+  const current = await getOwnProfile(supabase, userId);
+  if (!current) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      message: 'Profile not found.',
+    };
+  }
+
+  const objectPath = `${userId}/cover-${Date.now()}-${crypto.randomUUID()}.${detected.ext}`;
+  const { error: uploadError } = await supabase.storage
+    .from('avatars')
+    .upload(objectPath, bytes, {
+      contentType: detected.mime,
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    return {
+      ok: false,
+      code: 'INTERNAL_ERROR',
+      message: 'Could not upload cover image.',
+      details: uploadError.message,
+    };
+  }
+
+  const { data: urlData } = supabase.storage
+    .from('avatars')
+    .getPublicUrl(objectPath);
+
+  const prevCoverUrl = current.profileTheme?.coverUrl ?? null;
+  const nextTheme: ProfileThemeSettings = {
+    bannerColor: current.profileTheme?.bannerColor ?? 'telegram',
+    pattern: current.profileTheme?.pattern ?? 'sparkles',
+    patternEmoji: current.profileTheme?.patternEmoji ?? '✨',
+    patternOpacity: current.profileTheme?.patternOpacity ?? 0.2,
+    nameColor: current.profileTheme?.nameColor ?? null,
+    statusEmoji: current.profileTheme?.statusEmoji ?? null,
+    firstName: current.profileTheme?.firstName ?? null,
+    lastName: current.profileTheme?.lastName ?? null,
+    cardStyle: current.profileTheme?.cardStyle ?? 'glass',
+    coverUrl: urlData.publicUrl,
+  };
+
+  const { error: updateErr } = await supabase
+    .from('profiles')
+    .update({ profile_theme: nextTheme })
+    .eq('id', userId);
+
+  if (updateErr) {
+    await supabase.storage.from('avatars').remove([objectPath]);
+    return {
+      ok: false,
+      code: 'INTERNAL_ERROR',
+      message: 'Could not save cover image to profile.',
+      details: updateErr.message,
+    };
+  }
+
+  if (prevCoverUrl) {
+    const marker = '/storage/v1/object/public/avatars/';
+    const idx = prevCoverUrl.indexOf(marker);
+    if (idx !== -1) {
+      const oldPath = prevCoverUrl.slice(idx + marker.length).split('?')[0];
+      if (oldPath && oldPath !== objectPath && oldPath.startsWith(`${userId}/`)) {
+        await supabase.storage.from('avatars').remove([oldPath]);
+      }
+    }
+  }
+
+  const refreshed = await getOwnProfile(supabase, userId);
+  if (!refreshed) {
+    return { ok: false, code: 'NOT_FOUND', message: 'Profile not found.' };
+  }
+  return { ok: true, data: refreshed };
+}
+
+export async function removeProfileCover(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<ServiceResult<UserProfile> | ServiceFailure> {
+  const current = await getOwnProfile(supabase, userId);
+  if (!current) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      message: 'Profile not found.',
+    };
+  }
+
+  const prevCoverUrl = current.profileTheme?.coverUrl ?? null;
+  const nextTheme: ProfileThemeSettings = {
+    bannerColor: current.profileTheme?.bannerColor ?? 'telegram',
+    pattern: current.profileTheme?.pattern ?? 'sparkles',
+    patternEmoji: current.profileTheme?.patternEmoji ?? '✨',
+    patternOpacity: current.profileTheme?.patternOpacity ?? 0.2,
+    nameColor: current.profileTheme?.nameColor ?? null,
+    statusEmoji: current.profileTheme?.statusEmoji ?? null,
+    firstName: current.profileTheme?.firstName ?? null,
+    lastName: current.profileTheme?.lastName ?? null,
+    cardStyle: current.profileTheme?.cardStyle ?? 'glass',
+    coverUrl: null,
+  };
+
+  const { error: updateErr } = await supabase
+    .from('profiles')
+    .update({ profile_theme: nextTheme })
+    .eq('id', userId);
+
+  if (updateErr) {
+    return {
+      ok: false,
+      code: 'INTERNAL_ERROR',
+      message: 'Could not remove cover image.',
+      details: updateErr.message,
+    };
+  }
+
+  if (prevCoverUrl) {
+    const marker = '/storage/v1/object/public/avatars/';
+    const idx = prevCoverUrl.indexOf(marker);
+    if (idx !== -1) {
+      const oldPath = prevCoverUrl.slice(idx + marker.length).split('?')[0];
+      if (oldPath && oldPath.startsWith(`${userId}/`)) {
+        await supabase.storage.from('avatars').remove([oldPath]);
+      }
+    }
+  }
+
+  const refreshed = await getOwnProfile(supabase, userId);
+  if (!refreshed) {
+    return { ok: false, code: 'NOT_FOUND', message: 'Profile not found.' };
+  }
+  return { ok: true, data: refreshed };
+}
