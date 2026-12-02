@@ -8,6 +8,7 @@ import {
   type AttachmentMeta,
 } from '@/contracts';
 import { useI18n } from '@/i18n/I18nProvider';
+import { VideoNotePlayer } from './VideoNotePlayer';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 interface MessageAttachmentViewProps {
@@ -123,6 +124,12 @@ export function MessageAttachmentView({
           </button>
         </div>
       </div>
+    );
+  }
+
+  if (attachment.kind === 'video_note') {
+    return (
+      <VideoNotePlayer attachment={attachment} onDownload={onDownload} />
     );
   }
 

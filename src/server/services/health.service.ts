@@ -6,8 +6,8 @@ export function getHealthStatus(): HealthStatusDto {
 
   return {
     service: 'musey-api',
-    version: '1.1.0',
-    stage: 6,
+    version: '1.2.0',
+    stage: 7,
     status: 'healthy',
     timestamp: new Date().toISOString(),
     supabaseConfigured: Boolean(supabase),
@@ -18,7 +18,7 @@ export function getHealthStatus(): HealthStatusDto {
       attachments: true,
       groupsAndChannels: true,
       notifications: true,
-      callsAndStories: false,
+      callsAndStories: true,
     },
   };
 }

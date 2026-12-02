@@ -1,5 +1,58 @@
 export type ThemePreference = 'dark' | 'light' | 'system';
 
+export type ThemePreset =
+  | 'liquid-dark'
+  | 'crystal-light'
+  | 'midnight-telegram'
+  | 'emerald-glass'
+  | 'sunset-accent';
+
+export type BubbleStyle = 'glass' | 'classic' | 'minimal';
+
+export type ChatWallpaperType = 'default' | 'gradient' | 'solid' | 'image';
+
+export type ChatWallpaperPattern =
+  | 'none'
+  | 'doodles'
+  | 'geometric'
+  | 'waves'
+  | 'stars';
+
+export interface ChatWallpaperSettings {
+  type: ChatWallpaperType;
+  gradientId: string;
+  patternId: ChatWallpaperPattern;
+  patternOpacity: number;
+  blurPx: number;
+  solidColor: string;
+  customImageUrl: string | null;
+}
+
+export interface AppearanceSettingsDto {
+  themePreset: ThemePreset;
+  accentColor: string;
+  bubbleStyle: BubbleStyle;
+  chatWallpaper: ChatWallpaperSettings;
+}
+
+export type ProfileBannerPattern =
+  | 'none'
+  | 'sparkles'
+  | 'waves'
+  | 'stars'
+  | 'hearts'
+  | 'geometry'
+  | 'music';
+
+export type ProfileCardStyle = 'glass' | 'solid' | 'gradient';
+
+export interface ProfileThemeSettings {
+  bannerColor: string;
+  pattern: ProfileBannerPattern;
+  patternEmoji: string;
+  cardStyle: ProfileCardStyle;
+}
+
 export type Locale = 'en' | 'ru';
 
 export type PrivacyVisibility = 'everyone' | 'contacts' | 'nobody';
@@ -14,7 +67,8 @@ export type PrivacySettingKey =
   | 'first_message'
   | 'group_invite'
   | 'shared_groups'
-  | 'profile_posts';
+  | 'profile_posts'
+  | 'calls';
 
 export type PrivacyExceptionRule = 'always_allow' | 'never_allow';
 
@@ -22,9 +76,20 @@ export type ConversationType = 'direct' | 'group' | 'channel' | 'saved';
 
 export type MemberRole = 'owner' | 'admin' | 'member' | 'subscriber';
 
-export type MessageKind = 'text' | 'media' | 'voice' | 'poll' | 'system';
+export type MessageKind =
+  | 'text'
+  | 'media'
+  | 'voice'
+  | 'video_note'
+  | 'poll'
+  | 'system';
 
-export type AttachmentKind = 'image' | 'video' | 'document' | 'voice';
+export type AttachmentKind =
+  | 'image'
+  | 'video'
+  | 'document'
+  | 'voice'
+  | 'video_note';
 
 export interface ProfilePhotoItem {
   id: string;
@@ -65,6 +130,8 @@ export interface PublicUserSummary {
   canInviteToGroup?: boolean;
   canViewSharedGroups?: boolean;
   profilePostsVisible?: boolean;
+  canCall?: boolean;
+  profileTheme?: ProfileThemeSettings | null;
   photos?: ProfilePhotoItem[];
 }
 
@@ -85,6 +152,8 @@ export interface UserProfile extends PublicUserSummary {
   groupInviteVisibility?: PrivacyVisibility;
   sharedGroupsVisibility?: PrivacyVisibility;
   profilePostsVisibility?: PrivacyVisibility;
+  callVisibility?: PrivacyVisibility;
+  profileTheme?: ProfileThemeSettings | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -278,6 +347,14 @@ export interface ReactionSummary {
   reactedByMe: boolean;
 }
 
+export interface ForwardedSourceConversation {
+  id: string;
+  type: ConversationType;
+  title: string;
+  username: string | null;
+  avatarUrl: string | null;
+}
+
 export interface MessageItem {
   id: string;
   conversationId: string;
@@ -287,6 +364,9 @@ export interface MessageItem {
   forwardedFromMessageId: string | null;
   forwardedFromUserId: string | null;
   forwardedFromName?: string | null;
+  forwardedFromProfile?: PublicUserSummary | null;
+  forwardedFromConversationId?: string | null;
+  forwardedFromConversation?: ForwardedSourceConversation | null;
   topicId?: string | null;
   mentions?: MentionMeta[];
   viewsCount?: number;
@@ -304,6 +384,30 @@ export interface MessageItem {
   editedAt: string | null;
   deletedAt: string | null;
   createdAt: string;
+}
+
+export type CallStatus =
+  | 'ringing'
+  | 'active'
+  | 'ended'
+  | 'declined'
+  | 'missed'
+  | 'busy';
+
+export interface CallSessionDto {
+  id: string;
+  conversationId: string | null;
+  callerId: string;
+  calleeId: string;
+  hasVideo: boolean;
+  status: CallStatus;
+  startedAt: string;
+  answeredAt: string | null;
+  endedAt: string | null;
+  endedBy: string | null;
+  endReason: string | null;
+  callerProfile?: PublicUserSummary | null;
+  calleeProfile?: PublicUserSummary | null;
 }
 
 export interface ConversationSummary {

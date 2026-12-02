@@ -95,10 +95,13 @@ export function ModalDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="musey-dialog musey-theme-transition"
+      className="musey-dialog musey-glass-strong musey-theme-transition"
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="flex items-start justify-between gap-4 border-b border-[var(--musey-border)] px-5 py-4">
+      <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
+        <span className="h-1 w-10 rounded-full bg-white/25" />
+      </div>
+      <div className="flex items-start justify-between gap-4 border-b border-[var(--musey-border)] px-5 py-3.5 sm:py-4">
         <div className="min-w-0">
           <h1
             id={titleId}
@@ -116,12 +119,12 @@ export function ModalDialog({
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label={closeLabel}
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
-      <div className="musey-scroll p-5">{children}</div>
+      <div className="musey-scroll p-4 sm:p-5">{children}</div>
     </dialog>
   );
 }

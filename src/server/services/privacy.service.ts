@@ -3,6 +3,7 @@ import type {
   PrivacyExceptionItem,
   PrivacyExceptionRule,
   PrivacySettingKey,
+  ProfileThemeSettings,
   PublicUserSummary,
 } from '@/contracts';
 
@@ -19,6 +20,8 @@ interface VisibleProfileRpcRow {
   can_invite_to_group: boolean;
   can_view_shared_groups: boolean;
   profile_posts_visible: boolean;
+  can_call?: boolean;
+  profile_theme?: ProfileThemeSettings | null;
 }
 
 export async function fetchVisibleProfilesMap(
@@ -51,6 +54,8 @@ export async function fetchVisibleProfilesMap(
         canInviteToGroup: row.can_invite_to_group,
         canViewSharedGroups: row.can_view_shared_groups,
         profilePostsVisible: row.profile_posts_visible,
+        canCall: row.can_call ?? true,
+        profileTheme: row.profile_theme ?? null,
       });
     }
     return map;

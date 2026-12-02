@@ -62,7 +62,7 @@ export async function addContact(
   | { ok: true; data: ContactItem }
   | {
       ok: false;
-      code: 'VALIDATION_ERROR' | 'NOT_FOUND' | 'INTERNAL_ERROR';
+      code: 'VALIDATION_ERROR' | 'NOT_FOUND' | 'FORBIDDEN' | 'INTERNAL_ERROR';
       message: string;
       details?: unknown;
     }
@@ -80,19 +80,63 @@ export async function addContact(
     return target;
   }
 
+  // Check first to avoid PostgreSQL ON CONFLICT DO UPDATE (which requires UPDATE grants/RLS)
+  const existing = await supabase
+    .from('contacts')
+    .select('contact_user_id, created_at')
+    .eq('owner_id', ownerId)
+    .eq('contact_user_id', contactUserId)
+    .maybeSingle();
+
+  if (existing.data) {
+    return {
+      ok: true,
+      data: {
+        contactUserId: existing.data.contact_user_id,
+        createdAt: existing.data.created_at,
+        user: target.data.user,
+      },
+    };
+  }
+
   const { data, error } = await supabase
     .from('contacts')
-    .upsert(
-      {
-        owner_id: ownerId,
-        contact_user_id: contactUserId,
-      },
-      { onConflict: 'owner_id,contact_user_id' },
-    )
+    .insert({
+      owner_id: ownerId,
+      contact_user_id: contactUserId,
+    })
     .select('contact_user_id, created_at')
     .single();
 
+  if (error?.code === '23505') {
+    const raced = await supabase
+      .from('contacts')
+      .select('contact_user_id, created_at')
+      .eq('owner_id', ownerId)
+      .eq('contact_user_id', contactUserId)
+      .maybeSingle();
+
+    if (raced.data) {
+      return {
+        ok: true,
+        data: {
+          contactUserId: raced.data.contact_user_id,
+          createdAt: raced.data.created_at,
+          user: target.data.user,
+        },
+      };
+    }
+  }
+
   if (error || !data) {
+    if (error?.code === '42501') {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        message: 'Could not save contact due to permissions.',
+        details: error.message,
+      };
+    }
     return {
       ok: false,
       code: 'INTERNAL_ERROR',

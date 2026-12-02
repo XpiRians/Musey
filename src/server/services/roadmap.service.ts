@@ -45,10 +45,10 @@ export const MUSEY_STAGE_ROADMAP: StageProgressItem[] = [
   },
   {
     stage: 7,
-    title: 'Real-Time Calls, Stories & E2EE Secret Chats',
-    status: 'planned',
+    title: 'Liquid Glass UI, WebRTC Calls, Video Notes & Profile Customization',
+    status: 'completed',
     summary:
-      'WebRTC 1:1 voice/video calls, 24-hour Stories, stickers/GIFs, and client-side WebCrypto E2EE secret chats.',
+      'iOS 26/27 Liquid Glass visual system with 5 themes & custom chat wallpapers, 1:1 WebRTC voice/video calls, circular video notes, mobile swipe reply/forward with sender profiles, and fullscreen avatar gallery.',
   },
   {
     stage: 8,

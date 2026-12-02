@@ -7,6 +7,7 @@ export const MAX_VOICE_WAVEFORM_BARS = 48;
 export const ATTACHMENT_SIZE_LIMITS: Record<AttachmentKind, number> = {
   image: 10 * 1024 * 1024, // 10 MB
   voice: 10 * 1024 * 1024, // 10 MB
+  video_note: 15 * 1024 * 1024, // 15 MB (<=60s 1:1 square clip)
   document: 25 * 1024 * 1024, // 25 MB
   video: 50 * 1024 * 1024, // 50 MB
 };
@@ -23,6 +24,7 @@ export const ALLOWED_ATTACHMENT_MIME_TYPES: Record<
     'image/avif',
   ],
   video: ['video/mp4', 'video/webm', 'video/quicktime'],
+  video_note: ['video/webm', 'video/mp4', 'video/quicktime'],
   voice: [
     'audio/webm',
     'audio/ogg',

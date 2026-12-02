@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   formatFileSize,
+  type AppearanceSettingsDto,
   type AuthUserSummary,
   type Locale,
   type StorageQuotaStatsDto,
@@ -44,6 +45,7 @@ import { formatText, getDictionary, translateApiError } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 import { ModalDialog } from '@/components/common/ModalDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
+import { AppearanceSettingsPanel } from './AppearanceSettingsPanel';
 import { AvatarCropModal } from './AvatarCropModal';
 import { PrivacySettingsTab } from './PrivacySettingsTab';
 import type { SettingsTab } from './types';
@@ -52,6 +54,9 @@ interface SettingsWorkspaceProps {
   themePreference: ThemePreference;
   systemTheme: ResolvedColorScheme;
   onSelectTheme: (preference: ThemePreference) => void;
+  appearance?: AppearanceSettingsDto;
+  onUpdateAppearance?: (next: AppearanceSettingsDto) => void;
+  initialTab?: SettingsTab;
   health: HealthResponseData | null;
   user: AuthUserSummary;
   profile: UserProfile | null;
@@ -74,6 +79,9 @@ export function SettingsWorkspace({
   themePreference,
   systemTheme,
   onSelectTheme,
+  appearance,
+  onUpdateAppearance,
+  initialTab = 'appearance',
   health,
   user,
   profile,
@@ -84,7 +92,12 @@ export function SettingsWorkspace({
   onLogout,
 }: SettingsWorkspaceProps) {
   const { locale, t, setLocale } = useI18n();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [syncedInitialTab, setSyncedInitialTab] = useState<SettingsTab>(initialTab);
+  if (syncedInitialTab !== initialTab) {
+    setSyncedInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const idPrefix = useId();
@@ -520,6 +533,13 @@ export function SettingsWorkspace({
         hidden={activeTab !== 'appearance'}
       >
         <div className="space-y-5">
+          {appearance && onUpdateAppearance ? (
+            <AppearanceSettingsPanel
+              appearance={appearance}
+              onUpdateAppearance={onUpdateAppearance}
+            />
+          ) : null}
+
           <fieldset className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
             <legend className="px-1 text-sm font-semibold text-[var(--musey-text-primary)]">
               {t.settings.colorSchemeLegend}

@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   AttachmentMeta,
   ConversationSummary,
   ConversationType,
+  ForwardedSourceConversation,
   GroupAdminPermissions,
   GroupMemberPermissions,
   MemberRole,
@@ -12,6 +14,10 @@ import type {
   PublicUserSummary,
   ReactionSummary,
   ReplyPreviewMeta,
+} from '@/contracts';
+import {
+  ATTACHMENT_RETENTION_DAYS,
+  extractFileExtension,
 } from '@/contracts';
 import {
   fetchAttachmentsByMessageIds,
@@ -58,6 +64,7 @@ interface MessageRow {
   reply_to_id?: string | null;
   forwarded_from_message_id?: string | null;
   forwarded_from_user_id?: string | null;
+  forwarded_from_conversation_id?: string | null;
   topic_id?: string | null;
   mentions?: MentionMeta[] | null;
   views_count?: number | null;
@@ -82,6 +89,8 @@ interface SyncStateRow {
   is_pinned?: boolean;
 }
 
+const MESSAGE_COLUMNS_V8 =
+  'id, conversation_id, sender_id, reply_to_id, forwarded_from_message_id, forwarded_from_user_id, forwarded_from_conversation_id, topic_id, mentions, views_count, author_display_mode, linked_channel_message_id, thread_root_message_id, kind, body, client_nonce, created_at, edited_at, deleted_at';
 const MESSAGE_COLUMNS_V7 =
   'id, conversation_id, sender_id, reply_to_id, forwarded_from_message_id, forwarded_from_user_id, topic_id, mentions, views_count, author_display_mode, linked_channel_message_id, thread_root_message_id, kind, body, client_nonce, created_at, edited_at, deleted_at';
 const MESSAGE_COLUMNS_EXTENDED =
@@ -104,6 +113,8 @@ export function mapMessageRow(
   reactions: ReactionSummary[] = [],
   authorProfile: PublicUserSummary | null = null,
   commentsCount = 0,
+  forwardedFromProfile: PublicUserSummary | null = null,
+  forwardedFromConversation: ForwardedSourceConversation | null = null,
 ): MessageItem {
   const isChannelPost = row.author_display_mode === 'channel';
   return {
@@ -115,6 +126,9 @@ export function mapMessageRow(
     forwardedFromMessageId: row.forwarded_from_message_id ?? null,
     forwardedFromUserId: row.forwarded_from_user_id ?? null,
     forwardedFromName,
+    forwardedFromProfile,
+    forwardedFromConversationId: row.forwarded_from_conversation_id ?? null,
+    forwardedFromConversation,
     topicId: row.topic_id ?? null,
     mentions: Array.isArray(row.mentions) ? row.mentions : [],
     viewsCount: typeof row.views_count === 'number' ? row.views_count : 0,
@@ -144,7 +158,9 @@ async function hydrateRichMessageRows(
 
   const msgIds = rows.map((r) => r.id);
   const mediaIds = rows
-    .filter((r) => r.kind === 'media' || r.kind === 'voice')
+    .filter(
+      (r) => r.kind === 'media' || r.kind === 'voice' || r.kind === 'video_note',
+    )
     .map((r) => r.id);
 
   const replyIds = Array.from(
@@ -163,32 +179,66 @@ async function hydrateRichMessageRows(
     .map((r) => r.forwarded_from_user_id)
     .filter((id): id is string => Boolean(id));
 
+  const forwardConvIds = Array.from(
+    new Set(
+      rows
+        .map((r) => r.forwarded_from_conversation_id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+
   const channelMsgIds = rows
     .filter((r) => r.author_display_mode === 'channel')
     .map((r) => r.id);
 
-  const [attMap, replyRowsResult, reactionRes, commentCountRes] = await Promise.all([
-    mediaIds.length > 0
-      ? fetchAttachmentsByMessageIds(supabase, mediaIds)
-      : Promise.resolve(new Map<string, AttachmentMeta[]>()),
-    replyIds.length > 0
-      ? supabase
-          .from('messages')
-          .select('id, sender_id, kind, body, deleted_at')
-          .in('id', replyIds)
-      : Promise.resolve({ data: null, error: null }),
-    supabase
-      .from('message_reactions')
-      .select('message_id, user_id, emoji')
-      .in('message_id', msgIds),
-    channelMsgIds.length > 0
-      ? supabase
-          .from('messages')
-          .select('thread_root_message_id')
-          .in('thread_root_message_id', channelMsgIds)
-          .is('deleted_at', null)
-      : Promise.resolve({ data: null, error: null }),
-  ]);
+  const [attMap, replyRowsResult, reactionRes, commentCountRes, forwardConvsRes] =
+    await Promise.all([
+      mediaIds.length > 0
+        ? fetchAttachmentsByMessageIds(supabase, mediaIds)
+        : Promise.resolve(new Map<string, AttachmentMeta[]>()),
+      replyIds.length > 0
+        ? supabase
+            .from('messages')
+            .select('id, sender_id, kind, body, deleted_at')
+            .in('id', replyIds)
+        : Promise.resolve({ data: null, error: null }),
+      supabase
+        .from('message_reactions')
+        .select('message_id, user_id, emoji')
+        .in('message_id', msgIds),
+      channelMsgIds.length > 0
+        ? supabase
+            .from('messages')
+            .select('thread_root_message_id')
+            .in('thread_root_message_id', channelMsgIds)
+            .is('deleted_at', null)
+        : Promise.resolve({ data: null, error: null }),
+      forwardConvIds.length > 0
+        ? supabase
+            .from('conversations')
+            .select('id, type, title, username, avatar_url')
+            .in('id', forwardConvIds)
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+
+  const forwardConvMap = new Map<string, ForwardedSourceConversation>();
+  if (!forwardConvsRes.error && Array.isArray(forwardConvsRes.data)) {
+    for (const c of forwardConvsRes.data as Array<{
+      id: string;
+      type: ConversationType;
+      title: string | null;
+      username: string | null;
+      avatar_url: string | null;
+    }>) {
+      forwardConvMap.set(c.id, {
+        id: c.id,
+        type: c.type,
+        title: c.title || 'Channel',
+        username: c.username,
+        avatarUrl: c.avatar_url,
+      });
+    }
+  }
 
   const replyRawRows = (replyRowsResult.data ?? []) as Array<{
     id: string;
@@ -270,16 +320,28 @@ async function hydrateRichMessageRows(
         }))
       : [];
 
+    const fwdConv = row.forwarded_from_conversation_id
+      ? (forwardConvMap.get(row.forwarded_from_conversation_id) ?? null)
+      : null;
+    const fwdProfile = row.forwarded_from_user_id
+      ? (visibleProfileMap.get(row.forwarded_from_user_id) ?? null)
+      : null;
+    const fwdName =
+      fwdConv?.title ??
+      (row.forwarded_from_user_id
+        ? (nameMap.get(row.forwarded_from_user_id) ?? null)
+        : null);
+
     return mapMessageRow(
       row,
       attMap.get(row.id) ?? [],
       row.reply_to_id ? (replyMap.get(row.reply_to_id) ?? null) : null,
-      row.forwarded_from_user_id
-        ? (nameMap.get(row.forwarded_from_user_id) ?? null)
-        : null,
+      fwdName,
       reactions,
       visibleProfileMap.get(row.sender_id) ?? null,
       commentsCountMap.get(row.id) ?? 0,
+      fwdProfile,
+      fwdConv,
     );
   });
 }
@@ -649,9 +711,15 @@ export async function listConversationMessages(
       return dq;
     };
 
-    const v7Delta = await runDelta(MESSAGE_COLUMNS_V7, true);
-    let newerData = v7Delta.data;
-    let newerErr = v7Delta.error;
+    const v8Delta = await runDelta(MESSAGE_COLUMNS_V8, true);
+    let newerData = v8Delta.data;
+    let newerErr = v8Delta.error;
+
+    if (newerErr?.code === '42703') {
+      const v7Delta = await runDelta(MESSAGE_COLUMNS_V7, true);
+      newerData = v7Delta.data;
+      newerErr = v7Delta.error;
+    }
 
     if (newerErr?.code === '42703') {
       const primaryDelta = await runDelta(MESSAGE_COLUMNS_EXTENDED, false);
@@ -734,9 +802,15 @@ export async function listConversationMessages(
     return q;
   };
 
-  const v7Page = await runPage(MESSAGE_COLUMNS_V7, true);
-  let data = v7Page.data;
-  let error = v7Page.error;
+  const v8Page = await runPage(MESSAGE_COLUMNS_V8, true);
+  let data = v8Page.data;
+  let error = v8Page.error;
+
+  if (error?.code === '42703') {
+    const v7Page = await runPage(MESSAGE_COLUMNS_V7, true);
+    data = v7Page.data;
+    error = v7Page.error;
+  }
 
   if (error?.code === '42703') {
     const primaryPage = await runPage(MESSAGE_COLUMNS_EXTENDED, false);
@@ -787,17 +861,29 @@ export async function getConversationMessageById(
   | { ok: true; data: MessageItem }
   | { ok: false; code: 'NOT_FOUND' | 'INTERNAL_ERROR'; message: string }
 > {
-  const v7 = await supabase
+  const v8 = await supabase
     .from('messages')
-    .select(MESSAGE_COLUMNS_V7)
+    .select(MESSAGE_COLUMNS_V8)
     .eq('conversation_id', conversationId)
     .eq('id', messageId)
     .is('deleted_at', null)
     .maybeSingle();
 
   let data: Record<string, unknown> | null =
-    (v7.data as Record<string, unknown> | null) ?? null;
-  let error = v7.error;
+    (v8.data as Record<string, unknown> | null) ?? null;
+  let error = v8.error;
+
+  if (error?.code === '42703') {
+    const v7 = await supabase
+      .from('messages')
+      .select(MESSAGE_COLUMNS_V7)
+      .eq('conversation_id', conversationId)
+      .eq('id', messageId)
+      .is('deleted_at', null)
+      .maybeSingle();
+    data = (v7.data as Record<string, unknown> | null) ?? null;
+    error = v7.error;
+  }
 
   if (error?.code === '42703') {
     const primary = await supabase
@@ -853,7 +939,7 @@ export async function sendMessage(
   senderId: string,
   input: {
     body?: string | null;
-    kind?: 'text' | 'media' | 'voice';
+    kind?: 'text' | 'media' | 'voice' | 'video_note';
     attachmentIds?: string[];
     replyToId?: string | null;
     forwardedFromMessageId?: string | null;
@@ -873,10 +959,10 @@ export async function sendMessage(
       details?: unknown;
     }
 > {
-  const trimmed = input.body?.trim() ?? '';
+  let trimmed = input.body?.trim() ?? '';
   const attachmentIds = Array.from(new Set(input.attachmentIds ?? []));
 
-  if (!trimmed && attachmentIds.length === 0) {
+  if (!trimmed && attachmentIds.length === 0 && !input.forwardedFromMessageId) {
     return {
       ok: false,
       code: 'VALIDATION_ERROR',
@@ -925,13 +1011,51 @@ export async function sendMessage(
   }
 
   let verifiedForwardSenderId: string | null = null;
+  let verifiedForwardConvId: string | null = null;
+  let forwardSourceKind: MessageKind | null = null;
+  let forwardSourceAtts: Array<{
+    kind: string;
+    storage_bucket: string;
+    storage_path: string;
+    file_name: string;
+    mime_type: string;
+    byte_size: number;
+    width: number | null;
+    height: number | null;
+    duration_ms: number | null;
+    waveform: number[] | null;
+  }> = [];
+
   if (input.forwardedFromMessageId) {
-    const { data: forwardSource } = await supabase
+    const v8Fwd = await supabase
       .from('messages')
-      .select('id, sender_id')
+      .select(
+        'id, conversation_id, sender_id, kind, body, author_display_mode, forwarded_from_user_id, forwarded_from_conversation_id',
+      )
       .eq('id', input.forwardedFromMessageId)
       .is('deleted_at', null)
       .maybeSingle();
+
+    let forwardSource = v8Fwd.data as {
+      id: string;
+      conversation_id: string;
+      sender_id: string;
+      kind: MessageKind;
+      body: string | null;
+      author_display_mode?: 'user' | 'channel' | null;
+      forwarded_from_user_id?: string | null;
+      forwarded_from_conversation_id?: string | null;
+    } | null;
+
+    if (v8Fwd.error?.code === '42703') {
+      const legacyFwd = await supabase
+        .from('messages')
+        .select('id, conversation_id, sender_id, kind, body, forwarded_from_user_id')
+        .eq('id', input.forwardedFromMessageId)
+        .is('deleted_at', null)
+        .maybeSingle();
+      forwardSource = (legacyFwd.data as typeof forwardSource) ?? null;
+    }
 
     if (!forwardSource) {
       return {
@@ -940,7 +1064,46 @@ export async function sendMessage(
         message: 'Forwarded message not found or inaccessible.',
       };
     }
-    verifiedForwardSenderId = (forwardSource as { sender_id: string }).sender_id;
+
+    forwardSourceKind = forwardSource.kind;
+    if (!trimmed && forwardSource.body?.trim()) {
+      trimmed = forwardSource.body.trim();
+    }
+
+    if (forwardSource.author_display_mode === 'channel') {
+      verifiedForwardConvId =
+        forwardSource.forwarded_from_conversation_id ??
+        forwardSource.conversation_id;
+      verifiedForwardSenderId = forwardSource.forwarded_from_user_id ?? null;
+    } else {
+      verifiedForwardConvId =
+        forwardSource.forwarded_from_conversation_id ?? null;
+      verifiedForwardSenderId =
+        forwardSource.forwarded_from_user_id ?? forwardSource.sender_id;
+    }
+
+    if (attachmentIds.length === 0) {
+      const { data: srcAtts } = await supabase
+        .from('message_attachments')
+        .select(
+          'kind, storage_bucket, storage_path, file_name, mime_type, byte_size, width, height, duration_ms, waveform, status, deleted_from_storage_at',
+        )
+        .eq('message_id', forwardSource.id)
+        .eq('status', 'ready')
+        .is('deleted_from_storage_at', null);
+
+      if (Array.isArray(srcAtts)) {
+        forwardSourceAtts = srcAtts;
+      }
+    }
+
+    if (!trimmed && forwardSourceAtts.length === 0 && attachmentIds.length === 0) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Forwarded message has no content or active attachments.',
+      };
+    }
   }
 
   if (input.clientNonce) {
@@ -973,10 +1136,33 @@ export async function sendMessage(
     return attVerification;
   }
 
-  let resolvedKind: 'text' | 'media' | 'voice' = 'text';
+  let resolvedKind: 'text' | 'media' | 'voice' | 'video_note' = 'text';
   if (attVerification.rows.length > 0) {
     const allVoice = attVerification.rows.every((r) => r.kind === 'voice');
-    resolvedKind = allVoice || input.kind === 'voice' ? 'voice' : 'media';
+    const allVideoNote = attVerification.rows.every(
+      (r) => r.kind === 'video_note',
+    );
+    if (allVideoNote || input.kind === 'video_note') {
+      resolvedKind = 'video_note';
+    } else if (allVoice || input.kind === 'voice') {
+      resolvedKind = 'voice';
+    } else {
+      resolvedKind = 'media';
+    }
+  } else if (forwardSourceAtts.length > 0) {
+    if (
+      forwardSourceKind === 'video_note' ||
+      forwardSourceAtts.every((a) => a.kind === 'video_note')
+    ) {
+      resolvedKind = 'video_note';
+    } else if (
+      forwardSourceKind === 'voice' ||
+      forwardSourceAtts.every((a) => a.kind === 'voice')
+    ) {
+      resolvedKind = 'voice';
+    } else {
+      resolvedKind = 'media';
+    }
   }
 
   const insertPayload: Record<string, unknown> = {
@@ -996,6 +1182,9 @@ export async function sendMessage(
     insertPayload.forwarded_from_message_id = input.forwardedFromMessageId;
     insertPayload.forwarded_from_user_id =
       verifiedForwardSenderId ?? input.forwardedFromUserId ?? null;
+    if (verifiedForwardConvId) {
+      insertPayload.forwarded_from_conversation_id = verifiedForwardConvId;
+    }
   }
   if (input.topicId) {
     insertPayload.topic_id = input.topicId;
@@ -1010,15 +1199,26 @@ export async function sendMessage(
     insertPayload.thread_root_message_id = input.threadRootMessageId;
   }
 
-  const v7Insert = await supabase
+  const v8Insert = await supabase
     .from('messages')
     .insert(insertPayload)
-    .select(MESSAGE_COLUMNS_V7)
+    .select(MESSAGE_COLUMNS_V8)
     .single();
 
   let data: Record<string, unknown> | null =
-    (v7Insert.data as Record<string, unknown> | null) ?? null;
-  let error = v7Insert.error;
+    (v8Insert.data as Record<string, unknown> | null) ?? null;
+  let error = v8Insert.error;
+
+  if (error?.code === '42703') {
+    delete insertPayload.forwarded_from_conversation_id;
+    const v7Insert = await supabase
+      .from('messages')
+      .insert(insertPayload)
+      .select(MESSAGE_COLUMNS_V7)
+      .single();
+    data = (v7Insert.data as Record<string, unknown> | null) ?? null;
+    error = v7Insert.error;
+  }
 
   if (error?.code === '42703') {
     delete insertPayload.topic_id;
@@ -1095,6 +1295,38 @@ export async function sendMessage(
       conversationId,
       senderId,
     );
+  } else if (forwardSourceAtts.length > 0) {
+    const expiresAtIso = new Date(
+      Date.now() + ATTACHMENT_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    for (const srcAtt of forwardSourceAtts) {
+      const clonedId = crypto.randomUUID();
+      const ext = extractFileExtension(srcAtt.file_name) || 'bin';
+      const destPath = `${conversationId}/${senderId}/${clonedId}.${ext}`;
+      const copyRes = await supabase.storage
+        .from(srcAtt.storage_bucket)
+        .copy(srcAtt.storage_path, destPath);
+      if (!copyRes.error) {
+        await supabase.from('message_attachments').insert({
+          id: clonedId,
+          conversation_id: conversationId,
+          message_id: inserted.id,
+          uploader_id: senderId,
+          kind: srcAtt.kind,
+          storage_bucket: srcAtt.storage_bucket,
+          storage_path: destPath,
+          file_name: srcAtt.file_name,
+          mime_type: srcAtt.mime_type,
+          byte_size: srcAtt.byte_size,
+          width: srcAtt.width,
+          height: srcAtt.height,
+          duration_ms: srcAtt.duration_ms,
+          waveform: srcAtt.waveform,
+          status: 'ready',
+          expires_at: expiresAtIso,
+        });
+      }
+    }
   }
 
   const [fullMessage] = await hydrateRichMessageRows(

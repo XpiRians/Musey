@@ -1,8 +1,10 @@
 import type {
   ApiResponse,
+  AppearanceSettingsDto,
   AttachmentAccessDto,
   AttachmentKind,
   AttachmentUploadSessionDto,
+  CallSessionDto,
   ContactItem,
   ConversationBanItem,
   ConversationInviteItem,
@@ -925,4 +927,56 @@ export function recordChannelViewsApi(
       body: JSON.stringify({ messageIds }),
     },
   );
+}
+
+export function listCallsApi() {
+  return requestApi<CallSessionDto[]>('/api/v1/calls', {
+    cache: 'no-store',
+  });
+}
+
+export function createCallApi(payload: {
+  targetUserId: string;
+  conversationId?: string | null;
+  hasVideo?: boolean;
+}) {
+  return requestApi<CallSessionDto>('/api/v1/calls', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCallActionApi(
+  callId: string,
+  action: 'accept' | 'decline' | 'end' | 'missed' | 'busy',
+  endReason?: string,
+) {
+  return requestApi<CallSessionDto>(`/api/v1/calls/${callId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ action, endReason }),
+  });
+}
+
+export function fetchAppearanceSettingsApi() {
+  return requestApi<AppearanceSettingsDto>('/api/v1/appearance', {
+    cache: 'no-store',
+  });
+}
+
+export function updateAppearanceSettingsApi(
+  patch: Partial<AppearanceSettingsDto>,
+) {
+  return requestApi<AppearanceSettingsDto>('/api/v1/appearance', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function uploadChatWallpaperApi(file: File) {
+  const body = new FormData();
+  body.append('file', file);
+  return requestApi<AppearanceSettingsDto>('/api/v1/appearance/wallpaper', {
+    method: 'POST',
+    body,
+  });
 }

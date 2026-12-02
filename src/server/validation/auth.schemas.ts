@@ -105,6 +105,7 @@ export const privacySettingKeySchema = z.enum([
   'group_invite',
   'shared_groups',
   'profile_posts',
+  'calls',
 ]);
 
 export const privacyExceptionRuleSchema = z.enum([
@@ -171,6 +172,21 @@ export const resetPasswordSchema = z
     message: 'Passwords do not match.',
   });
 
+export const profileThemeSchema = z.object({
+  bannerColor: z.string().trim().min(1).max(64),
+  pattern: z.enum([
+    'none',
+    'sparkles',
+    'waves',
+    'stars',
+    'hearts',
+    'geometry',
+    'music',
+  ]),
+  patternEmoji: z.string().trim().max(16).default('✨'),
+  cardStyle: z.enum(['glass', 'solid', 'gradient']).default('glass'),
+});
+
 export const updateProfileSchema = z
   .object({
     username: usernameSchema.optional(),
@@ -195,6 +211,8 @@ export const updateProfileSchema = z
     groupInviteVisibility: privacyVisibilitySchema.optional(),
     sharedGroupsVisibility: privacyVisibilitySchema.optional(),
     profilePostsVisibility: privacyVisibilitySchema.optional(),
+    callVisibility: privacyVisibilitySchema.optional(),
+    profileTheme: profileThemeSchema.optional(),
   })
   .refine(
     (data) => Object.values(data).some((val) => val !== undefined),
@@ -216,6 +234,7 @@ export const attachmentKindSchema = z.enum([
   'video',
   'document',
   'voice',
+  'video_note',
 ]);
 
 export const createAttachmentUploadSessionSchema = z
@@ -269,7 +288,7 @@ export const sendMessageSchema = z
       .max(4000, 'Message must be 4000 characters or fewer.')
       .nullable()
       .optional(),
-    kind: z.enum(['text', 'media', 'voice']).optional(),
+    kind: z.enum(['text', 'media', 'voice', 'video_note']).optional(),
     attachmentIds: z
       .array(z.string().uuid('Invalid attachment ID.'))
       .max(
@@ -305,7 +324,8 @@ export const sendMessageSchema = z
   .superRefine((data, ctx) => {
     const hasText = Boolean(data.body?.trim());
     const hasAttachments = Boolean(data.attachmentIds?.length);
-    if (!hasText && !hasAttachments) {
+    const isForward = Boolean(data.forwardedFromMessageId);
+    if (!hasText && !hasAttachments && !isForward) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['body'],
@@ -465,4 +485,50 @@ export const toggleReactionSchema = z.object({
 
 export const recordChannelViewsSchema = z.object({
   messageIds: z.array(z.string().uuid()).min(1).max(100),
+});
+
+export const createCallSchema = z.object({
+  targetUserId: z.string().uuid('Invalid target user ID.'),
+  conversationId: z.string().uuid('Invalid conversation ID.').nullable().optional(),
+  hasVideo: z.boolean().optional(),
+});
+
+export const updateCallActionSchema = z.object({
+  action: z.enum(['accept', 'decline', 'end', 'missed', 'busy']),
+  endReason: z.string().trim().max(120).optional(),
+});
+
+export const appearanceSettingsSchema = z.object({
+  themePreset: z
+    .enum([
+      'liquid-dark',
+      'crystal-light',
+      'midnight-telegram',
+      'emerald-glass',
+      'sunset-accent',
+    ])
+    .optional(),
+  accentColor: z
+    .string()
+    .trim()
+    .regex(/^#[0-9A-Fa-f]{6}$/)
+    .optional(),
+  bubbleStyle: z.enum(['glass', 'classic', 'minimal']).optional(),
+  chatWallpaper: z
+    .object({
+      type: z.enum(['default', 'gradient', 'solid', 'image']).optional(),
+      gradientId: z.string().trim().min(1).max(40).optional(),
+      patternId: z
+        .enum(['none', 'doodles', 'geometric', 'waves', 'stars'])
+        .optional(),
+      patternOpacity: z.number().min(0).max(1).optional(),
+      blurPx: z.number().min(0).max(32).optional(),
+      solidColor: z
+        .string()
+        .trim()
+        .regex(/^#[0-9A-Fa-f]{6}$/)
+        .optional(),
+      customImageUrl: z.string().url().max(1000).nullable().optional(),
+    })
+    .optional(),
 });

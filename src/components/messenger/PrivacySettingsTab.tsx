@@ -51,6 +51,7 @@ const SETTING_KEYS: PrivacySettingKey[] = [
   'group_invite',
   'shared_groups',
   'profile_posts',
+  'calls',
 ];
 
 export function PrivacySettingsTab({
@@ -72,6 +73,7 @@ export function PrivacySettingsTab({
     group_invite: profile?.groupInviteVisibility ?? 'everyone',
     shared_groups: profile?.sharedGroupsVisibility ?? 'everyone',
     profile_posts: profile?.profilePostsVisibility ?? 'everyone',
+    calls: profile?.callVisibility ?? 'everyone',
   });
 
   const [saving, setSaving] = useState(false);
@@ -162,6 +164,7 @@ export function PrivacySettingsTab({
         groupInviteVisibility: rules.group_invite,
         sharedGroupsVisibility: rules.shared_groups,
         profilePostsVisibility: rules.profile_posts,
+        callVisibility: rules.calls,
       });
       if (!res.ok) {
         setSaveError(translateApiError(locale, res.error.code, res.error.message));

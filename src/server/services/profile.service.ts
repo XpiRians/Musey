@@ -4,6 +4,7 @@ import type {
   Locale,
   PrivacyVisibility,
   ProfilePhotoItem,
+  ProfileThemeSettings,
   UpdateProfileRequestDto,
   UsernameAvailabilityDto,
   UserProfile,
@@ -38,10 +39,14 @@ interface ProfileRow {
   group_invite_visibility?: string | null;
   shared_groups_visibility?: string | null;
   profile_posts_visibility?: string | null;
+  call_visibility?: string | null;
+  profile_theme?: ProfileThemeSettings | null;
   created_at: string;
   updated_at: string;
 }
 
+const PROFILE_COLUMNS_V8 =
+  'id, username, display_name, avatar_url, bio, preferred_locale, discoverable_by_username, avatar_visibility, bio_visibility, birth_date, birth_date_show_year, show_bio_in_profile, public_fallback_avatar_url, last_seen_at, birth_date_visibility, last_seen_visibility, online_visibility, search_visibility, first_message_visibility, group_invite_visibility, shared_groups_visibility, profile_posts_visibility, call_visibility, profile_theme, created_at, updated_at';
 const PROFILE_COLUMNS_V7 =
   'id, username, display_name, avatar_url, bio, preferred_locale, discoverable_by_username, avatar_visibility, bio_visibility, birth_date, birth_date_show_year, show_bio_in_profile, public_fallback_avatar_url, last_seen_at, birth_date_visibility, last_seen_visibility, online_visibility, search_visibility, first_message_visibility, group_invite_visibility, shared_groups_visibility, profile_posts_visibility, created_at, updated_at';
 const PROFILE_COLUMNS_FULL =
@@ -85,6 +90,8 @@ export function mapProfileRow(
     groupInviteVisibility: normalizeVisibility(row.group_invite_visibility),
     sharedGroupsVisibility: normalizeVisibility(row.shared_groups_visibility),
     profilePostsVisibility: normalizeVisibility(row.profile_posts_visibility),
+    callVisibility: normalizeVisibility(row.call_visibility),
+    profileTheme: row.profile_theme ?? null,
     isOnline: false,
     lastSeenAt: row.last_seen_at ?? null,
     photos,
@@ -276,20 +283,34 @@ export async function getOwnProfile(
   supabase: SupabaseClient,
   userId: string,
 ): Promise<UserProfile | null> {
-  const v7 = await supabase
+  const v8 = await supabase
     .from('profiles')
-    .select(PROFILE_COLUMNS_V7)
+    .select(PROFILE_COLUMNS_V8)
     .eq('id', userId)
     .maybeSingle();
 
-  if (!v7.error) {
-    if (!v7.data) return null;
+  if (!v8.error) {
+    if (!v8.data) return null;
     const photos = await listOwnProfilePhotos(supabase, userId);
-    return mapProfileRow(v7.data as ProfileRow, photos);
+    return mapProfileRow(v8.data as ProfileRow, photos);
+  }
+
+  if (v8.error.code === '42703') {
+    const v7 = await supabase
+      .from('profiles')
+      .select(PROFILE_COLUMNS_V7)
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!v7.error) {
+      if (!v7.data) return null;
+      const photos = await listOwnProfilePhotos(supabase, userId);
+      return mapProfileRow(v7.data as ProfileRow, photos);
+    }
   }
 
   // Fallback when migration 0007 / 0003 privacy columns or 0002 locale are not applied yet.
-  if (v7.error.code === '42703') {
+  if (v8.error.code === '42703') {
     const full = await supabase
       .from('profiles')
       .select(PROFILE_COLUMNS_FULL)
@@ -399,7 +420,7 @@ export async function updateOwnProfile(
     }
   }
 
-  const updates: Record<string, string | boolean | null> = {};
+  const updates: Record<string, unknown> = {};
   if (patch.username !== undefined) updates.username = patch.username.trim();
   if (patch.displayName !== undefined) {
     updates.display_name = patch.displayName.trim();
@@ -456,16 +477,36 @@ export async function updateOwnProfile(
   if (patch.profilePostsVisibility !== undefined) {
     updates.profile_posts_visibility = patch.profilePostsVisibility;
   }
+  if (patch.callVisibility !== undefined) {
+    updates.call_visibility = patch.callVisibility;
+  }
+  if (patch.profileTheme !== undefined) {
+    updates.profile_theme = patch.profileTheme;
+  }
 
-  const v7Update = await supabase
+  const v8Update = await supabase
     .from('profiles')
     .update(updates)
     .eq('id', userId)
-    .select(PROFILE_COLUMNS_V7)
+    .select(PROFILE_COLUMNS_V8)
     .single();
 
-  let data = v7Update.data as ProfileRow | null;
-  let error = v7Update.error;
+  let data = v8Update.data as ProfileRow | null;
+  let error = v8Update.error;
+
+  if (error?.code === '42703') {
+    const v7Patch = { ...updates };
+    delete v7Patch.call_visibility;
+    delete v7Patch.profile_theme;
+    const v7Update = await supabase
+      .from('profiles')
+      .update(v7Patch)
+      .eq('id', userId)
+      .select(PROFILE_COLUMNS_V7)
+      .single();
+    data = v7Update.data as ProfileRow | null;
+    error = v7Update.error;
+  }
 
   if (error?.code === '42703') {
     const legacyPatch: Record<string, string | boolean> = {};

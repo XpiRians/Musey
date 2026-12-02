@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from 'react';
 import {
+  Bell,
   BellOff,
   Link2,
   Loader2,
@@ -11,6 +12,7 @@ import {
   Pin,
   Search,
   Sparkles,
+  User,
   Users,
   X,
 } from 'lucide-react';
@@ -48,6 +50,8 @@ interface ConversationSidebarProps {
   onCommunityJoined?: (conversation: ConversationSummary) => void;
   onOpenSection: (section: NavSection) => void;
   onOpenWorkspaceMobile: () => void;
+  onOpenProfile?: (userId: string) => void;
+  unreadNotifications?: number;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
@@ -91,6 +95,8 @@ export function ConversationSidebar({
   onCommunityJoined,
   onOpenSection,
   onOpenWorkspaceMobile,
+  onOpenProfile,
+  unreadNotifications = 0,
   searchInputRef,
 }: ConversationSidebarProps) {
   const { locale, t } = useI18n();
@@ -224,16 +230,18 @@ export function ConversationSidebar({
         ? t.sidebar.contactsSubtitle
         : activeSection === 'notifications'
           ? t.sidebar.alertsSubtitle
-          : t.sidebar.settingsSubtitle;
+          : activeSection === 'profile'
+            ? t.nav.profile
+            : t.sidebar.settingsSubtitle;
 
   return (
     <aside
       aria-label={t.nav.chats}
-      className={`musey-theme-transition flex h-full w-full min-w-0 flex-col border-r border-[var(--musey-border)] bg-[var(--musey-bg-surface)] md:w-[332px] md:shrink-0 lg:w-[360px] ${
+      className={`musey-glass musey-theme-transition flex h-full w-full min-w-0 flex-col border-r border-[var(--musey-border)] md:w-[336px] md:shrink-0 lg:w-[364px] ${
         visibleOnMobile ? 'flex' : 'hidden md:flex'
       }`}
     >
-      <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-3">
+      <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
         <div className="flex min-w-0 items-center gap-2.5">
           <MuseyLogo decorative className="h-8 w-8 shrink-0 md:hidden" />
           <div className="min-w-0">
@@ -251,7 +259,22 @@ export function ConversationSidebar({
           </div>
         </div>
 
-        <div className="relative">
+        <div className="relative flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSection('notifications');
+              onOpenWorkspaceMobile();
+            }}
+            aria-label={t.nav.alerts}
+            className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)] md:hidden"
+          >
+            <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
+            {unreadNotifications > 0 ? (
+              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--musey-teal)]" />
+            ) : null}
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -263,7 +286,7 @@ export function ConversationSidebar({
             }}
             aria-expanded={onOpenCreateCommunity ? createMenuOpen : undefined}
             aria-label={t.sidebar.newConversation}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--musey-accent)] text-white shadow-sm hover:bg-[var(--musey-accent-hover)]"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--musey-accent)] text-white shadow-md transition-transform hover:scale-[1.03] active:scale-95"
           >
             <MessageSquarePlus className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
@@ -404,7 +427,9 @@ export function ConversationSidebar({
               const isSelfLast = conv.lastMessageSenderId === currentUserId;
               const rawPreview = conv.lastMessagePreview?.trim() ?? '';
               let normalizedPreview = rawPreview;
-              if (rawPreview === '[voice]') {
+              if (rawPreview === '[video_note]') {
+                normalizedPreview = t.chat.videoNoteLabel;
+              } else if (rawPreview === '[voice]') {
                 normalizedPreview = t.sidebar.voicePreview;
               } else if (rawPreview === '[photo]') {
                 normalizedPreview = t.sidebar.photoPreview;
@@ -571,30 +596,51 @@ export function ConversationSidebar({
                 {directoryMatches.map((person) => {
                   const isOpening = openingUserId === person.id;
                   return (
-                    <li key={person.id}>
+                    <li
+                      key={person.id}
+                      className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 hover:bg-[var(--musey-bg-hover)]"
+                    >
                       <button
                         type="button"
-                        disabled={Boolean(openingUserId)}
-                        onClick={() => void handleOpenSearchedChat(person.id)}
-                        className="flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--musey-bg-hover)] disabled:opacity-60"
+                        onClick={() =>
+                          onOpenProfile
+                            ? onOpenProfile(person.id)
+                            : void handleOpenSearchedChat(person.id)
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <UserAvatar
-                            name={person.displayName}
-                            avatarUrl={person.avatarUrl}
-                            isOnline={onlineUserIds.has(person.id)}
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-[var(--musey-text-primary)]">
-                              {person.displayName}
-                            </p>
-                            <p className="truncate font-mono text-[11px] text-[var(--musey-accent)]">
-                              @{person.username}
-                            </p>
-                          </div>
+                        <UserAvatar
+                          name={person.displayName}
+                          avatarUrl={person.avatarUrl}
+                          isOnline={onlineUserIds.has(person.id)}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-[var(--musey-text-primary)]">
+                            {person.displayName}
+                          </p>
+                          <p className="truncate font-mono text-[11px] text-[var(--musey-accent)]">
+                            @{person.username}
+                          </p>
                         </div>
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--musey-accent-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--musey-accent)]">
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onOpenProfile ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile(person.id)}
+                            aria-label={`${t.contacts.viewProfile}: ${person.displayName}`}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                          >
+                            <User className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={Boolean(openingUserId)}
+                          onClick={() => void handleOpenSearchedChat(person.id)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--musey-accent-soft)] px-2.5 text-[11px] font-semibold text-[var(--musey-accent)] hover:opacity-90 disabled:opacity-60"
+                        >
                           {isOpening ? (
                             <Loader2
                               className="h-3 w-3 animate-spin"
@@ -607,8 +653,8 @@ export function ConversationSidebar({
                             />
                           )}
                           {t.sidebar.startChatLabel}
-                        </span>
-                      </button>
+                        </button>
+                      </div>
                     </li>
                   );
                 })}

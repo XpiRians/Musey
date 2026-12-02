@@ -26,5 +26,6 @@ export interface TypingEventPayload {
 export const REALTIME_CHANNELS = {
   userInbox: (userId: string) => `musey:user:${userId}`,
   conversation: (conversationId: string) => `musey:conv:${conversationId}`,
+  call: (callId: string) => `musey:call:${callId}`,
   presenceGlobal: () => 'musey:presence:global',
 } as const;

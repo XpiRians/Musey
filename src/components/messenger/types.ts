@@ -1,6 +1,11 @@
 import type { MessageKind } from '@/contracts';
 
-export type NavSection = 'chats' | 'contacts' | 'notifications' | 'settings';
+export type NavSection =
+  | 'chats'
+  | 'contacts'
+  | 'profile'
+  | 'notifications'
+  | 'settings';
 
 export type ConversationFilter = 'all' | 'direct' | 'group' | 'channel';
 

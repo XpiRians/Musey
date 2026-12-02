@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Moon,
   PanelRight,
+  Phone,
   Pin,
   PinOff,
   Search,
@@ -20,11 +21,14 @@ import {
   Sun,
   User,
   Users,
+  Video,
   Zap,
 } from 'lucide-react';
 import {
   REALTIME_CHANNELS,
+  type AppearanceSettingsDto,
   type AuthUserSummary,
+  type CallSessionDto,
   type ContactItem,
   type ConversationSummary,
   type MessageItem,
@@ -39,11 +43,14 @@ import {
 import {
   addContactApi,
   blockUserApi,
+  createCallApi,
+  fetchAppearanceSettingsApi,
   fetchHealthStatus,
   fetchMyProfile,
   fetchNotificationPreferencesApi,
   fetchStageRoadmap,
   listBlockedUsersApi,
+  listCallsApi,
   listContactsApi,
   listConversationsApi,
   listNotificationsApi,
@@ -57,10 +64,15 @@ import {
   searchUsersApi,
   touchLastSeenApi,
   unblockUserApi,
+  updateAppearanceSettingsApi,
   updateConversationPreferencesApi,
   updateNotificationPreferencesApi,
   type HealthResponseData,
 } from '@/client/api-client';
+import {
+  applyAppearanceToDocument,
+  readStoredAppearance,
+} from '@/client/appearance';
 import {
   getSupabaseBrowserClient,
   syncSupabaseRealtimeAuth,
@@ -75,6 +87,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { MuseyLogo } from '@/components/brand/MuseyLogo';
 import { ModalDialog } from '@/components/common/ModalDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
+import { CallOverlay } from './CallOverlay';
 import { ChannelCommentsModal } from './ChannelCommentsModal';
 import { ChatThreadPanel } from './ChatThreadPanel';
 import { CommunityManageModal } from './CommunityManageModal';
@@ -84,6 +97,7 @@ import { CreateCommunityModal } from './CreateCommunityModal';
 import { InspectorDrawer } from './InspectorDrawer';
 import { NavRail } from './NavRail';
 import { NotificationsWorkspace } from './NotificationsWorkspace';
+import { ProfileWorkspace } from './ProfileWorkspace';
 import { SettingsWorkspace } from './SettingsWorkspace';
 import { UserProfileModal } from './UserProfileModal';
 import type {
@@ -93,6 +107,7 @@ import type {
   RealtimeConnectionState,
   RealtimeMessageEvent,
   RealtimeMessageRecord,
+  SettingsTab,
   UiActionResult,
 } from './types';
 
@@ -207,6 +222,36 @@ export function MessengerShell({
       pushEnabled: false,
     });
   const [blockedUsers, setBlockedUsers] = useState<UserBlockItem[]>([]);
+  const [appearance, setAppearance] = useState<AppearanceSettingsDto>(() =>
+    readStoredAppearance(),
+  );
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [activeCall, setActiveCall] = useState<CallSessionDto | null>(null);
+  const [callBannerError, setCallBannerError] = useState<string | null>(null);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const activeCallRef = useRef<CallSessionDto | null>(null);
+  const mobileBackSwipeRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearance);
+  }, [appearance]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const updateHeight = () => {
+      setViewportHeight(Math.round(vv.height));
+    };
+    updateHeight();
+    vv.addEventListener('resize', updateHeight);
+    return () => {
+      vv.removeEventListener('resize', updateHeight);
+    };
+  }, []);
 
   const {
     preference: themePreference,
@@ -300,19 +345,21 @@ export function MessengerShell({
     let cancelled = false;
     void (async () => {
       try {
-        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes] =
+        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes, appRes] =
           await Promise.all([
             fetchHealthStatus(),
             fetchStageRoadmap(),
             listNotificationsApi(),
             fetchNotificationPreferencesApi(),
             listBlockedUsersApi(),
+            fetchAppearanceSettingsApi(),
           ]);
         if (!cancelled && healthRes.ok) setHealth(healthRes.data);
         if (!cancelled && roadmapRes.ok) setStages(roadmapRes.data.stages);
         if (!cancelled && notifRes.ok) setNotifications(notifRes.data);
         if (!cancelled && prefsRes.ok) setNotificationPrefs(prefsRes.data);
         if (!cancelled && blocksRes.ok) setBlockedUsers(blocksRes.data);
+        if (!cancelled && appRes.ok) setAppearance(appRes.data);
       } catch {
         // Keep SSR snapshot on transient errors.
       }
@@ -916,6 +963,57 @@ export function MessengerShell({
           () => {
             void refreshConversations();
           },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'call_sessions',
+          },
+          (payload) => {
+            const row = payload.new as Partial<CallSessionDto> & {
+              id?: string;
+              caller_id?: string;
+              callee_id?: string;
+              status?: CallSessionDto['status'];
+            };
+            if (!row?.id) return;
+            if (
+              row.caller_id !== initialUser.id &&
+              row.callee_id !== initialUser.id
+            ) {
+              return;
+            }
+            if (row.status === 'ringing' && row.callee_id === initialUser.id) {
+              void listCallsApi().then((res) => {
+                if (res.ok) {
+                  const found = res.data.find((c) => c.id === row.id);
+                  if (found && found.status === 'ringing') {
+                    setActiveCall(found);
+                  }
+                }
+              });
+              return;
+            }
+            if (activeCallRef.current?.id === row.id) {
+              if (
+                row.status === 'ended' ||
+                row.status === 'declined' ||
+                row.status === 'missed' ||
+                row.status === 'busy'
+              ) {
+                setActiveCall(null);
+              } else if (row.status === 'active') {
+                void listCallsApi().then((res) => {
+                  if (res.ok) {
+                    const found = res.data.find((c) => c.id === row.id);
+                    if (found) setActiveCall(found);
+                  }
+                });
+              }
+            }
+          },
         );
 
       userChannel = nextUserChannel;
@@ -1089,12 +1187,45 @@ export function MessengerShell({
   }, [inspectorOpen, newChatOpen, profileModalUserId]);
 
   const handleToggleTheme = useCallback(() => {
-    toggleTwoStateColorScheme();
+    const nextScheme = toggleTwoStateColorScheme();
+    setAppearance((prev) => ({
+      ...prev,
+      themePreset: nextScheme === 'light' ? 'crystal-light' : 'liquid-dark',
+    }));
   }, []);
 
   const handleSelectTheme = useCallback((pref: ThemePreference) => {
     applyColorSchemePreference(pref);
   }, []);
+
+  const handleUpdateAppearance = useCallback((next: AppearanceSettingsDto) => {
+    setAppearance(next);
+    void updateAppearanceSettingsApi(next);
+  }, []);
+
+  const handleStartCall = useCallback(
+    async (
+      targetUserId: string,
+      hasVideo = false,
+      conversationId?: string | null,
+    ) => {
+      setCallBannerError(null);
+      const res = await createCallApi({
+        targetUserId,
+        conversationId: conversationId ?? null,
+        hasVideo,
+      });
+      if (!res.ok) {
+        setCallBannerError(
+          translateApiError(locale, res.error.code, res.error.message),
+        );
+        window.setTimeout(() => setCallBannerError(null), 4500);
+        return;
+      }
+      setActiveCall(res.data);
+    },
+    [locale],
+  );
 
   const handleSelectSection = useCallback(
     (section: NavSection) => {
@@ -1249,23 +1380,26 @@ export function MessengerShell({
 
   const handleRemoveContact = useCallback(
     async (contactUserId: string): Promise<UiActionResult> => {
+      const snapshot = contacts;
+      setContacts((prev) =>
+        prev.filter((c) => c.contactUserId !== contactUserId),
+      );
       try {
         const res = await removeContactApi(contactUserId);
         if (!res.ok) {
+          setContacts(snapshot);
           return {
             ok: false,
             error: translateApiError(locale, res.error.code, res.error.message),
           };
         }
-        setContacts((prev) =>
-          prev.filter((c) => c.contactUserId !== contactUserId),
-        );
         return { ok: true };
       } catch {
+        setContacts(snapshot);
         return { ok: false, error: t.apiErrors.fallback };
       }
     },
-    [locale, t.apiErrors.fallback],
+    [contacts, locale, t.apiErrors.fallback],
   );
 
   const handleToggleContact = useCallback(
@@ -1459,14 +1593,23 @@ export function MessengerShell({
         ? t.chat.welcomeTitle
         : activeSection === 'contacts'
           ? t.contacts.title
-          : activeSection === 'notifications'
-            ? t.notifications.title
-            : t.settings.title;
+          : activeSection === 'profile'
+            ? t.nav.profile
+            : activeSection === 'notifications'
+              ? t.notifications.title
+              : t.settings.title;
+
+  const isInsideMobileChat =
+    mobilePane === 'workspace' && activeSection === 'chats';
 
   return (
-    <div className="musey-theme-transition flex h-[100dvh] w-full overflow-hidden bg-[var(--musey-bg-canvas)] text-[var(--musey-text-primary)]">
+    <div
+      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
+      className="musey-liquid-canvas musey-theme-transition flex h-[100dvh] w-full overflow-hidden text-[var(--musey-text-primary)]"
+    >
       <NavRail
         activeSection={activeSection}
+        hideOnMobile={isInsideMobileChat}
         onSelectSection={handleSelectSection}
         resolvedTheme={resolvedTheme}
         onToggleTheme={handleToggleTheme}
@@ -1477,7 +1620,11 @@ export function MessengerShell({
         unreadNotifications={unreadNotificationsCount}
       />
 
-      <div className="flex min-w-0 flex-1 pb-16 md:pb-0">
+      <div
+        className={`flex min-w-0 flex-1 ${
+          isInsideMobileChat ? 'pb-0' : 'pb-20 md:pb-0'
+        }`}
+      >
         <ConversationSidebar
           visibleOnMobile={mobilePane === 'list'}
           activeSection={activeSection}
@@ -1515,23 +1662,48 @@ export function MessengerShell({
           }}
           onOpenSection={setActiveSection}
           onOpenWorkspaceMobile={() => setMobilePane('workspace')}
+          onOpenProfile={setProfileModalUserId}
+          unreadNotifications={unreadNotificationsCount}
           searchInputRef={searchInputRef}
         />
 
         <main
-          className={`musey-theme-transition min-w-0 flex-1 flex-col bg-[var(--musey-bg-canvas)] ${
+          onTouchStart={(e) => {
+            const touch = e.touches[0];
+            if (touch && touch.clientX <= 40) {
+              mobileBackSwipeRef.current = {
+                x: touch.clientX,
+                y: touch.clientY,
+              };
+            } else {
+              mobileBackSwipeRef.current = null;
+            }
+          }}
+          onTouchEnd={(e) => {
+            const start = mobileBackSwipeRef.current;
+            mobileBackSwipeRef.current = null;
+            if (!start) return;
+            const touch = e.changedTouches[0];
+            if (!touch) return;
+            const dx = touch.clientX - start.x;
+            const dy = Math.abs(touch.clientY - start.y);
+            if (dx > 72 && dy < 48) {
+              setMobilePane('list');
+            }
+          }}
+          className={`musey-theme-transition min-w-0 flex-1 flex-col bg-transparent ${
             mobilePane === 'workspace' ? 'flex' : 'hidden md:flex'
           }`}
         >
-          <header className="musey-theme-transition flex h-15 shrink-0 items-center justify-between gap-3 border-b border-[var(--musey-border)] bg-[var(--musey-bg-surface)] px-4 sm:px-5">
-            <div className="flex min-w-0 items-center gap-2.5">
+          <header className="musey-glass musey-theme-transition flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-[var(--musey-border)] px-3 pt-safe sm:gap-3 sm:px-5">
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => setMobilePane('list')}
                 aria-label={t.chat.backToConversations}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
               >
-                <ArrowLeft className="h-[18px] w-[18px]" aria-hidden="true" />
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
 
               {activeSection === 'chats' && activeConversation?.peer ? (
@@ -1670,17 +1842,57 @@ export function MessengerShell({
               ) : null}
 
               {activeSection === 'chats' && activeConversation?.peer ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProfileModalUserId(activeConversation.peer!.id)
-                  }
-                  aria-label={t.chat.viewProfile}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
-                >
-                  <User className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.chat.viewProfile}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      blockedUserIdSet.has(activeConversation.peer.id) ||
+                      activeConversation.peer.canCall === false
+                    }
+                    onClick={() =>
+                      void handleStartCall(
+                        activeConversation.peer!.id,
+                        false,
+                        activeConversation.id,
+                      )
+                    }
+                    title={t.calls.startVoiceCall}
+                    aria-label={t.calls.startVoiceCall}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-teal)] transition-colors hover:bg-[var(--musey-bg-hover)] disabled:opacity-45"
+                  >
+                    <Phone className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      blockedUserIdSet.has(activeConversation.peer.id) ||
+                      activeConversation.peer.canCall === false
+                    }
+                    onClick={() =>
+                      void handleStartCall(
+                        activeConversation.peer!.id,
+                        true,
+                        activeConversation.id,
+                      )
+                    }
+                    title={t.calls.startVideoCall}
+                    aria-label={t.calls.startVideoCall}
+                    className="hidden h-10 w-10 items-center justify-center rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-accent)] transition-colors hover:bg-[var(--musey-bg-hover)] disabled:opacity-45 sm:inline-flex"
+                  >
+                    <Video className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProfileModalUserId(activeConversation.peer!.id)
+                    }
+                    aria-label={t.chat.viewProfile}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                  >
+                    <User className="h-4 w-4" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.chat.viewProfile}</span>
+                  </button>
+                </>
               ) : activeSection === 'chats' && activeConversation ? (
                 <button
                   type="button"
@@ -1727,12 +1939,38 @@ export function MessengerShell({
             </div>
           </header>
 
+          {callBannerError ? (
+            <div
+              role="alert"
+              className="mx-4 mt-2 rounded-2xl border border-[var(--musey-danger)] bg-[var(--musey-danger-soft)] px-4 py-2 text-xs font-medium text-[var(--musey-danger)]"
+            >
+              {callBannerError}
+            </div>
+          ) : null}
+
+          {activeSection === 'profile' ? (
+            <div className="musey-scroll flex-1">
+              <ProfileWorkspace
+                user={initialUser}
+                profile={profile}
+                onProfileUpdated={setProfile}
+                onOpenPrivacySettings={() => {
+                  setSettingsTab('privacy');
+                  setActiveSection('settings');
+                }}
+              />
+            </div>
+          ) : null}
+
           {activeSection === 'settings' ? (
             <div className="musey-scroll flex-1">
               <SettingsWorkspace
                 themePreference={themePreference}
                 systemTheme={systemTheme}
                 onSelectTheme={handleSelectTheme}
+                appearance={appearance}
+                onUpdateAppearance={handleUpdateAppearance}
+                initialTab={settingsTab}
                 health={health}
                 user={initialUser}
                 profile={profile}
@@ -1779,6 +2017,8 @@ export function MessengerShell({
                 key={activeConversation.id}
                 conversation={activeConversation}
                 conversations={conversations}
+                contacts={contacts}
+                appearance={appearance}
                 currentUserId={initialUser.id}
                 realtimeState={realtimeState}
                 isPeerOnline={Boolean(
@@ -1791,6 +2031,8 @@ export function MessengerShell({
                 onConversationRead={handleConversationRead}
                 onConversationPinnedMessage={handleConversationPinnedMessage}
                 onOpenComments={(post) => setCommentsPost(post)}
+                onOpenProfile={setProfileModalUserId}
+                onSelectConversation={handleSelectConversation}
               />
             ) : (
               <div className="musey-scroll flex flex-1 flex-col items-center justify-center p-6">
@@ -2047,18 +2289,36 @@ export function MessengerShell({
 
       <UserProfileModal
         userId={profileModalUserId}
+        currentUserId={initialUser.id}
         isOnline={Boolean(
           profileModalUserId && onlineUserIds.has(profileModalUserId),
         )}
         isBlocked={Boolean(
           profileModalUserId && blockedUserIdSet.has(profileModalUserId),
         )}
+        isContactOverride={
+          profileModalUserId
+            ? contacts.some((c) => c.contactUserId === profileModalUserId)
+            : undefined
+        }
         refreshVersion={profileSyncVersion}
         onClose={() => setProfileModalUserId(null)}
         onStartChat={handleStartDirectChat}
+        onStartCall={(targetId, hasVideo) =>
+          void handleStartCall(targetId, hasVideo)
+        }
         onToggleContact={handleToggleContact}
         onToggleBlock={handleToggleBlock}
       />
+
+      {activeCall ? (
+        <CallOverlay
+          call={activeCall}
+          currentUserId={initialUser.id}
+          onCallUpdated={(updated) => setActiveCall(updated)}
+          onClose={() => setActiveCall(null)}
+        />
+      ) : null}
 
       {createCommunityMode ? (
         <CreateCommunityModal

@@ -29,6 +29,7 @@ export interface TranslationDictionary {
     homeAria: string;
     chats: string;
     contacts: string;
+    profile: string;
     alerts: string;
     settings: string;
     accountSettingsFor: string;
@@ -277,6 +278,21 @@ export interface TranslationDictionary {
     unpinChat: string;
     mutedBadge: string;
     messageActionsAria: string;
+    videoNoteLabel: string;
+    switchToVideoNote: string;
+    switchToVoice: string;
+    recordVideoNote: string;
+    videoNoteRecordingTitle: string;
+    videoNotePreviewTitle: string;
+    cameraPermissionError: string;
+    switchCamera: string;
+    retakeVideoNote: string;
+    videoNoteSeekAria: string;
+    selectedCount: string;
+    selectMultipleAction: string;
+    forwardMultipleSubtitle: string;
+    forwardSearchPlaceholder: string;
+    hiddenUserFallback: string;
   };
   contacts: {
     title: string;
@@ -467,6 +483,7 @@ export interface TranslationDictionary {
       group_invite: string;
       shared_groups: string;
       profile_posts: string;
+      calls: string;
     };
     photosTitle: string;
     photosHint: string;
@@ -584,6 +601,105 @@ export interface TranslationDictionary {
       canAddMembers: string;
       canCreateTopics: string;
       canPinMessages: string;
+    };
+  };
+  calls: {
+    callTitle: string;
+    voiceCallBadge: string;
+    videoCallBadge: string;
+    callingStatus: string;
+    incomingStatus: string;
+    endedStatus: string;
+    connected: string;
+    connecting: string;
+    reconnecting: string;
+    connectionFailed: string;
+    micPermissionError: string;
+    cameraFallbackNotice: string;
+    startVoiceCall: string;
+    startVideoCall: string;
+    acceptCall: string;
+    declineCall: string;
+    endCall: string;
+    muteMic: string;
+    unmuteMic: string;
+    speakerOn: string;
+    speakerOff: string;
+    enableVideo: string;
+    disableVideo: string;
+    minimizeCall: string;
+    expandCall: string;
+  };
+  appearance: {
+    presetsTitle: string;
+    presetsDesc: string;
+    accentColorLabel: string;
+    bubbleStyleLabel: string;
+    wallpaperTitle: string;
+    wallpaperDesc: string;
+    previewIncoming: string;
+    previewOutgoing: string;
+    solidColorLabel: string;
+    uploadWallpaperBtn: string;
+    patternLabel: string;
+    patternOpacityLabel: string;
+    blurLabel: string;
+    presets: {
+      liquidDark: string;
+      crystalLight: string;
+      midnightTelegram: string;
+      emeraldGlass: string;
+      sunsetAccent: string;
+    };
+    bubbles: {
+      glass: string;
+      classic: string;
+      minimal: string;
+    };
+    wallpaperModes: {
+      default: string;
+      gradient: string;
+      solid: string;
+      image: string;
+    };
+    gradients: {
+      aurora: string;
+      ocean: string;
+      velvet: string;
+      mint: string;
+      sunset: string;
+      monochrome: string;
+    };
+    patterns: {
+      none: string;
+      doodles: string;
+      geometric: string;
+      waves: string;
+      stars: string;
+    };
+  };
+  profile: {
+    photoCounter: string;
+    openAvatarGallery: string;
+    customizeBannerTitle: string;
+    customizeBannerDesc: string;
+    bannerColorLabel: string;
+    bannerPatternLabel: string;
+    patternEmojiLabel: string;
+    cardStyleLabel: string;
+    patterns: {
+      none: string;
+      sparkles: string;
+      waves: string;
+      stars: string;
+      hearts: string;
+      geometry: string;
+      music: string;
+    };
+    cardStyles: {
+      glass: string;
+      solid: string;
+      gradient: string;
     };
   };
 }

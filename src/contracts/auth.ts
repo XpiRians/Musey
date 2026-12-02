@@ -1,5 +1,10 @@
 import type { ApiErrorCode } from './api';
-import type { Locale, PrivacyVisibility, UserProfile } from './domain';
+import type {
+  Locale,
+  PrivacyVisibility,
+  ProfileThemeSettings,
+  UserProfile,
+} from './domain';
 
 export type AuthErrorCode =
   | ApiErrorCode
@@ -81,6 +86,8 @@ export interface UpdateProfileRequestDto {
   groupInviteVisibility?: PrivacyVisibility;
   sharedGroupsVisibility?: PrivacyVisibility;
   profilePostsVisibility?: PrivacyVisibility;
+  callVisibility?: PrivacyVisibility;
+  profileTheme?: ProfileThemeSettings;
 }
 
 export interface CreateDirectConversationDto {

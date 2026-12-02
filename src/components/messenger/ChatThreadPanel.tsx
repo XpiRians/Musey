@@ -8,6 +8,7 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  CheckSquare,
   ChevronUp,
   Clock,
   Copy,
@@ -20,6 +21,7 @@ import {
   Lock,
   MessageCircle,
   Mic,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Pin,
@@ -33,6 +35,7 @@ import {
   Square,
   Trash2,
   Unlock,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -44,8 +47,10 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   normalizeMimeType,
   REALTIME_CHANNELS,
+  type AppearanceSettingsDto,
   type AttachmentKind,
   type AttachmentMeta,
+  type ContactItem,
   type ConversationMemberItem,
   type ConversationSummary,
   type ConversationTopicItem,
@@ -65,6 +70,7 @@ import {
   fetchMessagesApi,
   listCommunityMembersApi,
   listTopicsApi,
+  openDirectConversationApi,
   pinConversationMessageApi,
   recordChannelViewsApi,
   sendMessageApi,
@@ -72,6 +78,10 @@ import {
   updateTopicApi,
   uploadFileToSignedUrlApi,
 } from '@/client/api-client';
+import {
+  getPatternDataUri,
+  WALLPAPER_GRADIENTS,
+} from '@/client/appearance';
 import { optimizePhotoBeforeUpload } from '@/client/media-optimizer';
 import {
   getSupabaseBrowserClient,
@@ -83,6 +93,7 @@ import { ModalDialog } from '@/components/common/ModalDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { MediaLightboxModal } from './MediaLightboxModal';
 import { MessageAttachmentView } from './MessageAttachmentView';
+import { VideoNoteRecorder } from './VideoNoteRecorder';
 import type {
   RealtimeConnectionState,
   RealtimeMessageEvent,
@@ -94,6 +105,8 @@ const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '😮', '😢'];
 interface ChatThreadPanelProps {
   conversation: ConversationSummary;
   conversations?: ConversationSummary[];
+  contacts?: ContactItem[];
+  appearance?: AppearanceSettingsDto;
   currentUserId: string;
   realtimeState: RealtimeConnectionState;
   isPeerOnline: boolean;
@@ -113,6 +126,8 @@ interface ChatThreadPanelProps {
     pinnedMessageId: string | null,
   ) => void;
   onOpenComments?: (post: MessageItem) => void;
+  onOpenProfile?: (userId: string) => void;
+  onSelectConversation?: (conversationId: string) => void;
 }
 
 interface UiMessage extends MessageItem {
@@ -276,6 +291,8 @@ function inferFallbackMime(file: File, kind: AttachmentKind): string {
 export function ChatThreadPanel({
   conversation,
   conversations = [],
+  contacts = [],
+  appearance,
   currentUserId,
   realtimeState,
   isPeerOnline,
@@ -285,6 +302,8 @@ export function ChatThreadPanel({
   onConversationRead,
   onConversationPinnedMessage,
   onOpenComments,
+  onOpenProfile,
+  onSelectConversation,
 }: ChatThreadPanelProps) {
   const { locale, t } = useI18n();
   const composerId = useId();
@@ -331,12 +350,25 @@ export function ChatThreadPanel({
   const [recording, setRecording] = useState(false);
   const [recordingDurationMs, setRecordingDurationMs] = useState(0);
   const [recordingLevel, setRecordingLevel] = useState(0);
+  const [recordMode, setRecordMode] = useState<'voice' | 'video_note'>('voice');
+  const [videoNoteModalOpen, setVideoNoteModalOpen] = useState(false);
 
   const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
   const [replyingTo, setReplyingTo] = useState<UiMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<UiMessage | null>(null);
-  const [forwardingMessage, setForwardingMessage] = useState<UiMessage | null>(null);
-  const [forwardingBusyConvId, setForwardingBusyConvId] = useState<string | null>(null);
+  const [forwardingMessages, setForwardingMessages] = useState<UiMessage[]>([]);
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardingBusyKey, setForwardingBusyKey] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [actionMenuMsg, setActionMenuMsg] = useState<UiMessage | null>(null);
+  const [swipeState, setSwipeState] = useState<{
+    msgId: string;
+    offsetX: number;
+  } | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [confirmDeleteMsg, setConfirmDeleteMsg] = useState<UiMessage | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -348,6 +380,13 @@ export function ChatThreadPanel({
   const [newTopicEmoji, setNewTopicEmoji] = useState('💬');
   const [creatingTopic, setCreatingTopic] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const touchGestureRef = useRef<{
+    msgId: string;
+    startX: number;
+    startY: number;
+    lockedAxis: 'x' | 'y' | null;
+    longPressTimer: number | null;
+  } | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
   const [debouncedHistoryQuery, setDebouncedHistoryQuery] = useState('');
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
@@ -740,6 +779,7 @@ export function ChatThreadPanel({
         isCommunity ||
         row.kind === 'media' ||
         row.kind === 'voice' ||
+        row.kind === 'video_note' ||
         row.reply_to_id ||
         row.forwarded_from_message_id
       ) {
@@ -1546,43 +1586,197 @@ export function ChatThreadPanel({
     onConversationPinnedMessage,
   ]);
 
-  const handleForwardToConversation = useCallback(
-    async (targetConvId: string) => {
-      if (!forwardingMessage || forwardingBusyConvId) return;
-      setForwardingBusyConvId(targetConvId);
+  const jumpToMessage = useCallback((targetId: string) => {
+    const targetEl = document.getElementById(`msg-${targetId}`);
+    if (!targetEl) return;
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+    }, 1600);
+  }, []);
+
+  const handleSendVideoNote = useCallback(
+    async (file: File, durationMs: number) => {
+      setVideoNoteModalOpen(false);
+      setComposerError(null);
+      setSending(true);
       try {
-        const fallbackBody =
-          forwardingMessage.body?.trim() ||
-          forwardingMessage.attachments.map((a) => a.fileName).join(', ');
-        if (!fallbackBody) {
-          setForwardingMessage(null);
+        const sessionRes = await createAttachmentUploadSessionApi(
+          conversation.id,
+          {
+            kind: 'video_note',
+            fileName: file.name,
+            mimeType: normalizeMimeType(file.type) || 'video/webm',
+            byteSize: file.size,
+            width: 400,
+            height: 400,
+            durationMs,
+          },
+        );
+        if (!sessionRes.ok) {
+          setComposerError(
+            translateApiError(
+              locale,
+              sessionRes.error.code,
+              sessionRes.error.message,
+            ),
+          );
           return;
         }
-        const res = await sendMessageApi(targetConvId, {
-          body: fallbackBody,
-          kind: 'text',
-          forwardedFromMessageId: forwardingMessage.id,
-          forwardedFromUserId: forwardingMessage.senderId,
+        const uploadRes = await uploadFileToSignedUrlApi(
+          sessionRes.data.uploadUrl,
+          file,
+          () => {},
+        );
+        if (!uploadRes.ok) {
+          void cancelPendingAttachmentApi(sessionRes.data.attachmentId).catch(
+            () => {},
+          );
+          setComposerError(t.chat.uploadFailed);
+          return;
+        }
+
+        const msgRes = await sendMessageApi(conversation.id, {
+          kind: 'video_note',
+          attachmentIds: [sessionRes.data.attachmentId],
+          replyToId: replyingTo?.id ?? null,
+          topicId: isGroup && conversation.topicsEnabled ? activeTopicId : null,
           clientNonce: createClientNonce(),
         });
-        if (res.ok) {
-          onConversationActivity(
-            res.data.conversationId,
-            res.data.body ?? fallbackBody,
-            res.data.senderId,
-            res.data.createdAt,
-          );
-          setForwardingMessage(null);
-        } else {
+        if (!msgRes.ok) {
           setComposerError(
-            translateApiError(locale, res.error.code, res.error.message),
+            translateApiError(locale, msgRes.error.code, msgRes.error.message),
           );
+          return;
         }
+        setReplyingTo(null);
+        setMessages((prev) =>
+          mergeMessages(prev, { ...msgRes.data, deliveryState: 'sent' }),
+        );
+        onConversationActivity(
+          msgRes.data.conversationId,
+          '[video_note]',
+          msgRes.data.senderId,
+          msgRes.data.createdAt,
+        );
+        requestAnimationFrame(() => scrollToBottom('smooth'));
       } finally {
-        setForwardingBusyConvId(null);
+        setSending(false);
       }
     },
-    [forwardingBusyConvId, forwardingMessage, locale, onConversationActivity],
+    [
+      activeTopicId,
+      conversation.id,
+      conversation.topicsEnabled,
+      isGroup,
+      locale,
+      onConversationActivity,
+      replyingTo?.id,
+      scrollToBottom,
+      t.chat.uploadFailed,
+    ],
+  );
+
+  const handleForwardToConversation = useCallback(
+    async (targetConvId: string) => {
+      if (forwardingMessages.length === 0 || forwardingBusyKey) return;
+      setForwardingBusyKey(`conv:${targetConvId}`);
+      try {
+        const sorted = [...forwardingMessages].sort(
+          (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+        );
+        for (const srcMsg of sorted) {
+          const fallbackBody = srcMsg.body?.trim() || null;
+          const res = await sendMessageApi(targetConvId, {
+            body: fallbackBody,
+            forwardedFromMessageId: srcMsg.id,
+            forwardedFromUserId:
+              srcMsg.forwardedFromUserId ??
+              (srcMsg.authorDisplayMode === 'channel' ? null : srcMsg.senderId),
+            clientNonce: createClientNonce(),
+          });
+          if (res.ok) {
+            onConversationActivity(
+              res.data.conversationId,
+              res.data.body ?? `[${res.data.kind}]`,
+              res.data.senderId,
+              res.data.createdAt,
+            );
+          } else {
+            setComposerError(
+              translateApiError(locale, res.error.code, res.error.message),
+            );
+            return;
+          }
+        }
+        setForwardingMessages([]);
+        setForwardSearch('');
+        setSelectionMode(false);
+        setSelectedMsgIds(new Set());
+        onSelectConversation?.(targetConvId);
+      } finally {
+        setForwardingBusyKey(null);
+      }
+    },
+    [
+      forwardingBusyKey,
+      forwardingMessages,
+      locale,
+      onConversationActivity,
+      onSelectConversation,
+    ],
+  );
+
+  const handleForwardToContact = useCallback(
+    async (contactUserId: string) => {
+      if (forwardingMessages.length === 0 || forwardingBusyKey) return;
+      setForwardingBusyKey(`user:${contactUserId}`);
+      try {
+        const convRes = await openDirectConversationApi(contactUserId);
+        if (!convRes.ok) {
+          setComposerError(
+            translateApiError(locale, convRes.error.code, convRes.error.message),
+          );
+          return;
+        }
+        const sorted = [...forwardingMessages].sort(
+          (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+        );
+        for (const srcMsg of sorted) {
+          const res = await sendMessageApi(convRes.data.id, {
+            body: srcMsg.body?.trim() || null,
+            forwardedFromMessageId: srcMsg.id,
+            forwardedFromUserId:
+              srcMsg.forwardedFromUserId ??
+              (srcMsg.authorDisplayMode === 'channel' ? null : srcMsg.senderId),
+            clientNonce: createClientNonce(),
+          });
+          if (res.ok) {
+            onConversationActivity(
+              res.data.conversationId,
+              res.data.body ?? `[${res.data.kind}]`,
+              res.data.senderId,
+              res.data.createdAt,
+            );
+          }
+        }
+        setForwardingMessages([]);
+        setForwardSearch('');
+        setSelectionMode(false);
+        setSelectedMsgIds(new Set());
+        onSelectConversation?.(convRes.data.id);
+      } finally {
+        setForwardingBusyKey(null);
+      }
+    },
+    [
+      forwardingBusyKey,
+      forwardingMessages,
+      locale,
+      onConversationActivity,
+      onSelectConversation,
+    ],
   );
 
   const submitMessage = async (
@@ -2157,11 +2351,86 @@ export function ChatThreadPanel({
         </div>
       ) : null}
 
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="musey-scroll flex-1 px-4 py-4 sm:px-6"
-      >
+      {selectionMode ? (
+        <div className="musey-glass flex items-center justify-between gap-3 border-b border-[var(--musey-border)] px-4 py-2 text-xs">
+          <span className="font-semibold text-[var(--musey-text-primary)]">
+            {formatText(t.chat.selectedCount, { count: selectedMsgIds.size })}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedMsgIds.size === 0}
+              onClick={() => {
+                const chosen = messages.filter((m) => selectedMsgIds.has(m.id));
+                if (chosen.length > 0) setForwardingMessages(chosen);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--musey-accent)] px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              <Forward className="h-3.5 w-3.5" />
+              <span>{t.chat.forwardAction}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode(false);
+                setSelectedMsgIds(new Set());
+              }}
+              className="inline-flex h-8 items-center rounded-full border border-[var(--musey-border-strong)] px-3 text-xs font-medium text-[var(--musey-text-secondary)]"
+            >
+              {t.common.cancel}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {(() => {
+          const wp = appearance?.chatWallpaper;
+          if (!wp) return null;
+          const gradCss =
+            WALLPAPER_GRADIENTS.find((g) => g.id === wp.gradientId)?.css ??
+            WALLPAPER_GRADIENTS[0].css;
+          const patUrl = getPatternDataUri(wp.patternId);
+          return (
+            <>
+              {wp.type !== 'default' ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    backgroundColor:
+                      wp.type === 'solid' ? wp.solidColor : undefined,
+                    backgroundImage:
+                      wp.type === 'image' && wp.customImageUrl
+                        ? `url(${wp.customImageUrl})`
+                        : wp.type === 'gradient'
+                          ? gradCss
+                          : undefined,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                    filter: wp.blurPx > 0 ? `blur(${wp.blurPx}px)` : undefined,
+                  }}
+                  className="pointer-events-none absolute inset-0 scale-105"
+                />
+              ) : null}
+              {patUrl ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    backgroundImage: patUrl,
+                    opacity: wp.patternOpacity,
+                  }}
+                  className="pointer-events-none absolute inset-0 bg-repeat"
+                />
+              ) : null}
+            </>
+          );
+        })()}
+
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="musey-scroll relative z-10 flex-1 px-3 py-4 sm:px-6"
+        >
         {hasMore ? (
           <div className="mb-4 flex justify-center">
             <button
@@ -2232,31 +2501,139 @@ export function ChatThreadPanel({
                   (msg.senderId === currentUserId
                     ? t.common.youPrefix
                     : conversation.peer?.displayName || conversation.title);
+              const isSwiping = swipeState?.msgId === msg.id;
+              const swipeOffset = isSwiping ? swipeState.offsetX : 0;
+              const isSelectedForFwd =
+                selectionMode && selectedMsgIds.has(msg.id);
+              const isHighlighted = highlightedMsgId === msg.id;
+              const bubbleStyle = appearance?.bubbleStyle ?? 'glass';
 
               return (
                 <div
                   key={msg.id}
                   id={`msg-${msg.id}`}
-                  className="flex flex-col gap-2"
+                  className={`flex flex-col gap-2 rounded-2xl transition-all duration-300 ${
+                    isHighlighted
+                      ? 'bg-[var(--musey-accent-soft)] ring-2 ring-[var(--musey-accent)] p-1'
+                      : ''
+                  }`}
                 >
                   {showDayDivider ? (
                     <div className="my-2 flex justify-center">
-                      <span className="rounded-full border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] px-3 py-1 font-mono text-[11px] text-[var(--musey-text-muted)]">
+                      <span className="musey-glass rounded-full border border-[var(--musey-border)] px-3 py-1 font-mono text-[11px] text-[var(--musey-text-muted)]">
                         {dayFormatter.format(dateObj)}
                       </span>
                     </div>
                   ) : null}
 
                   <div
-                    className={`group flex flex-col ${
+                    onTouchStart={(e) => {
+                      if (!isSettled || selectionMode) return;
+                      const touch = e.touches[0];
+                      if (!touch) return;
+                      if (touchGestureRef.current?.longPressTimer) {
+                        window.clearTimeout(
+                          touchGestureRef.current.longPressTimer,
+                        );
+                      }
+                      const timer = window.setTimeout(() => {
+                        setActionMenuMsg(msg);
+                      }, 430);
+                      touchGestureRef.current = {
+                        msgId: msg.id,
+                        startX: touch.clientX,
+                        startY: touch.clientY,
+                        lockedAxis: null,
+                        longPressTimer: timer,
+                      };
+                    }}
+                    onTouchMove={(e) => {
+                      const g = touchGestureRef.current;
+                      if (!g || g.msgId !== msg.id) return;
+                      const touch = e.touches[0];
+                      if (!touch) return;
+                      const dx = touch.clientX - g.startX;
+                      const dy = touch.clientY - g.startY;
+                      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                        if (g.longPressTimer) {
+                          window.clearTimeout(g.longPressTimer);
+                          g.longPressTimer = null;
+                        }
+                      }
+                      if (!g.lockedAxis) {
+                        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                          g.lockedAxis = 'x';
+                        } else if (Math.abs(dy) > 12) {
+                          g.lockedAxis = 'y';
+                        }
+                      }
+                      if (g.lockedAxis === 'x' && dx > 0 && !isChannelPost) {
+                        const clamped = Math.min(72, dx * 0.75);
+                        setSwipeState({ msgId: msg.id, offsetX: clamped });
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      const g = touchGestureRef.current;
+                      if (g?.longPressTimer) {
+                        window.clearTimeout(g.longPressTimer);
+                      }
+                      touchGestureRef.current = null;
+                      if (isSwiping && swipeOffset >= 48 && !isChannelPost) {
+                        setEditingMessage(null);
+                        setReplyingTo(msg);
+                      }
+                      setSwipeState(null);
+                    }}
+                    onClick={() => {
+                      if (selectionMode && isSettled) {
+                        setSelectedMsgIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(msg.id)) next.delete(msg.id);
+                          else next.add(msg.id);
+                          return next;
+                        });
+                      }
+                    }}
+                    className={`group relative flex flex-col ${
                       isOwn ? 'items-end' : 'items-start'
                     }`}
                   >
+                    {isSwiping && swipeOffset > 10 ? (
+                      <div
+                        style={{
+                          opacity: Math.min(1, swipeOffset / 48),
+                          transform: `scale(${Math.min(1, 0.65 + swipeOffset / 120)})`,
+                        }}
+                        className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 rounded-full bg-[var(--musey-accent)] p-2 text-white shadow-lg"
+                      >
+                        <Reply className="h-4 w-4" aria-hidden="true" />
+                      </div>
+                    ) : null}
+
                     <div
-                      className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm shadow-xs sm:max-w-[70%] ${
-                        isOwn
-                          ? 'rounded-br-md bg-[var(--musey-accent)] text-white'
-                          : 'rounded-bl-md border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] text-[var(--musey-text-primary)]'
+                      style={
+                        swipeOffset > 0
+                          ? { transform: `translateX(${swipeOffset}px)` }
+                          : undefined
+                      }
+                      className={`max-w-[85%] rounded-3xl px-3.5 py-2.5 text-sm transition-transform duration-150 sm:max-w-[70%] ${
+                        isSelectedForFwd
+                          ? 'ring-2 ring-[var(--musey-accent)]'
+                          : ''
+                      } ${
+                        msg.kind === 'video_note' && !msg.body
+                          ? 'bg-transparent p-1 shadow-none'
+                          : isOwn
+                            ? bubbleStyle === 'classic'
+                              ? 'rounded-br-md bg-[var(--musey-accent)] text-white shadow-md'
+                              : bubbleStyle === 'minimal'
+                                ? 'rounded-br-md border border-[var(--musey-accent)]/50 bg-[var(--musey-accent-soft)] text-[var(--musey-text-primary)]'
+                                : 'rounded-br-md bg-[var(--musey-accent)]/90 text-white shadow-lg ring-1 ring-white/25 backdrop-blur-md'
+                            : bubbleStyle === 'classic'
+                              ? 'rounded-bl-md border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] text-[var(--musey-text-primary)] shadow-xs'
+                              : bubbleStyle === 'minimal'
+                                ? 'rounded-bl-md border border-[var(--musey-border-strong)] bg-transparent text-[var(--musey-text-primary)]'
+                                : 'musey-glass rounded-bl-md border border-[var(--musey-border-strong)] text-[var(--musey-text-primary)] shadow-md'
                       }`}
                     >
                       {isChannelPost ? (
@@ -2269,59 +2646,108 @@ export function ChatThreadPanel({
                           ) : null}
                         </div>
                       ) : isGroup && !isOwn && senderLabel ? (
-                        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--musey-accent)]">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenProfile?.(msg.senderId);
+                          }}
+                          className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--musey-accent)] hover:underline"
+                        >
                           <span>{senderLabel}</span>
                           {msg.authorProfile?.username ? (
                             <span className="font-mono font-normal opacity-75">
                               @{msg.authorProfile.username}
                             </span>
                           ) : null}
-                        </div>
+                        </button>
                       ) : null}
 
-                      {msg.forwardedFromUserId || msg.forwardedFromName ? (
-                        <div
-                          className={`mb-1.5 flex items-center gap-1 text-[11px] font-medium ${
-                            isOwn ? 'text-white/80' : 'text-[var(--musey-accent)]'
+                      {msg.forwardedFromUserId ||
+                      msg.forwardedFromName ||
+                      msg.forwardedFromConversation ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (msg.forwardedFromUserId) {
+                              onOpenProfile?.(msg.forwardedFromUserId);
+                            } else if (
+                              msg.forwardedFromConversationId &&
+                              onSelectConversation &&
+                              conversations.some(
+                                (c) => c.id === msg.forwardedFromConversationId,
+                              )
+                            ) {
+                              onSelectConversation(
+                                msg.forwardedFromConversationId,
+                              );
+                            }
+                          }}
+                          className={`mb-1.5 flex max-w-full items-center gap-1.5 rounded-xl px-1.5 py-0.5 text-left text-[11px] font-medium transition-opacity hover:opacity-85 ${
+                            isOwn
+                              ? 'bg-black/15 text-white/95'
+                              : 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
                           }`}
                         >
                           <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span className="truncate">
+                          {msg.forwardedFromProfile?.avatarUrl ||
+                          msg.forwardedFromConversation?.avatarUrl ? (
+                            <UserAvatar
+                              name={
+                                msg.forwardedFromConversation?.title ||
+                                msg.forwardedFromProfile?.displayName ||
+                                msg.forwardedFromName ||
+                                'User'
+                              }
+                              avatarUrl={
+                                msg.forwardedFromConversation?.avatarUrl ??
+                                msg.forwardedFromProfile?.avatarUrl
+                              }
+                              size="xs"
+                              className="!h-4 !w-4"
+                            />
+                          ) : null}
+                          <span className="truncate underline-offset-2 hover:underline">
                             {t.chat.forwardedFromLabel}:{' '}
-                            {msg.forwardedFromName || conversation.title}
+                            {msg.forwardedFromConversation?.title ||
+                              msg.forwardedFromProfile?.displayName ||
+                              msg.forwardedFromName ||
+                              t.chat.hiddenUserFallback}
+                            {msg.forwardedFromProfile?.username
+                              ? ` (@${msg.forwardedFromProfile.username})`
+                              : msg.forwardedFromConversation?.username
+                                ? ` (@${msg.forwardedFromConversation.username})`
+                                : ''}
                           </span>
-                        </div>
+                        </button>
                       ) : null}
 
                       {msg.replyPreview ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            const targetEl = document.getElementById(
-                              `msg-${msg.replyPreview!.id}`,
-                            );
-                            targetEl?.scrollIntoView({
-                              behavior: 'smooth',
-                              block: 'center',
-                            });
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            jumpToMessage(msg.replyPreview!.id);
                           }}
-                          className={`mb-2 block w-full rounded-lg border-l-2 px-2.5 py-1.5 text-left text-xs transition-opacity hover:opacity-90 ${
+                          className={`mb-2 block w-full rounded-xl border-l-2 px-2.5 py-1.5 text-left text-xs transition-opacity hover:opacity-90 ${
                             isOwn
-                              ? 'border-white/70 bg-black/15 text-white/95'
+                              ? 'border-white/75 bg-black/18 text-white/95'
                               : 'border-[var(--musey-accent)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)]'
                           }`}
                         >
                           <p className="truncate font-semibold">
                             {msg.replyPreview.senderId === currentUserId
-                              ? 'You'
-                              : conversation.peer?.displayName ||
-                                conversation.title}
+                              ? t.common.youPrefix
+                              : msg.replyPreview.senderName}
                           </p>
                           <p className="truncate opacity-85">
                             {msg.replyPreview.body ||
-                              (msg.replyPreview.kind === 'voice'
-                                ? t.chat.voiceMessageLabel
-                                : t.chat.attachPhoto)}
+                              (msg.replyPreview.kind === 'video_note'
+                                ? t.chat.videoNoteLabel
+                                : msg.replyPreview.kind === 'voice'
+                                  ? t.chat.voiceMessageLabel
+                                  : t.chat.attachPhoto)}
                           </p>
                         </button>
                       ) : null}
@@ -2547,12 +2973,21 @@ export function ChatThreadPanel({
                         ) : null}
                         <button
                           type="button"
-                          onClick={() => setForwardingMessage(msg)}
+                          onClick={() => setForwardingMessages([msg])}
                           title={t.chat.forwardAction}
                           aria-label={t.chat.forwardAction}
                           className="rounded p-1 text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
                         >
                           <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActionMenuMsg(msg)}
+                          title={t.chat.messageActionsAria}
+                          aria-label={t.chat.messageActionsAria}
+                          className="rounded p-1 text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         {msg.body ? (
                           <button
@@ -2627,6 +3062,7 @@ export function ChatThreadPanel({
             })}
           </div>
         )}
+        </div>
       </div>
 
       {showScrollDown ? (
@@ -2635,7 +3071,7 @@ export function ChatThreadPanel({
             type="button"
             onClick={() => scrollToBottom('smooth')}
             aria-label={t.chat.scrollToBottom}
-            className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--musey-border-strong)] bg-[var(--musey-bg-surface)] px-3.5 text-xs font-semibold text-[var(--musey-text-primary)] shadow-lg hover:bg-[var(--musey-bg-hover)]"
+            className="musey-glass pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--musey-border-strong)] px-3.5 text-xs font-semibold text-[var(--musey-text-primary)] shadow-lg hover:bg-[var(--musey-bg-hover)]"
           >
             <ArrowDown className="h-4 w-4 text-[var(--musey-accent)]" aria-hidden="true" />
             {hasUnreadBelow ? <span>{t.chat.newMessagesBadge}</span> : null}
@@ -2643,10 +3079,10 @@ export function ChatThreadPanel({
         </div>
       ) : null}
 
-      <div className="musey-theme-transition shrink-0 border-t border-[var(--musey-border)] bg-[var(--musey-bg-surface)] px-4 py-3 sm:px-5">
+      <div className="musey-glass musey-theme-transition shrink-0 border-t border-[var(--musey-border)] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3">
         <div className="mx-auto max-w-3xl space-y-2.5">
           {replyingTo || editingMessage ? (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--musey-accent)]/40 bg-[var(--musey-accent-soft)] px-3 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--musey-accent)]/40 bg-[var(--musey-accent-soft)] px-3 py-2 text-xs">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-[var(--musey-accent)]">
                   {editingMessage
@@ -2654,15 +3090,18 @@ export function ChatThreadPanel({
                     : formatText(t.chat.replyingToLabel, {
                         name:
                           replyingTo!.senderId === currentUserId
-                            ? 'You'
-                            : conversation.peer?.displayName ||
+                            ? t.common.youPrefix
+                            : replyingTo!.authorProfile?.displayName ||
+                              conversation.peer?.displayName ||
                               conversation.title,
                       })}
                 </p>
                 <p className="truncate text-[var(--musey-text-secondary)]">
                   {(editingMessage ?? replyingTo)!.body ||
                     (editingMessage ?? replyingTo)!.attachments[0]?.fileName ||
-                    t.chat.voiceMessageLabel}
+                    ((editingMessage ?? replyingTo)!.kind === 'video_note'
+                      ? t.chat.videoNoteLabel
+                      : t.chat.voiceMessageLabel)}
                 </p>
               </div>
               <button
@@ -2675,9 +3114,9 @@ export function ChatThreadPanel({
                   }
                 }}
                 aria-label={t.common.cancel}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--musey-text-muted)] hover:bg-black/10 hover:text-[var(--musey-text-primary)]"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--musey-text-muted)] hover:bg-black/10 hover:text-[var(--musey-text-primary)]"
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           ) : null}
@@ -3042,19 +3481,66 @@ export function ChatThreadPanel({
                 />
               </div>
 
-              <button
-                type="button"
-                disabled={
-                  sending ||
-                  !canSendVoice ||
-                  stagedAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
-                }
-                onClick={() => void handleStartVoiceRecording()}
-                aria-label={t.chat.recordVoice}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRecordMode((prev) =>
+                      prev === 'voice' ? 'video_note' : 'voice',
+                    )
+                  }
+                  aria-label={
+                    recordMode === 'voice'
+                      ? t.chat.switchToVideoNote
+                      : t.chat.switchToVoice
+                  }
+                  title={
+                    recordMode === 'voice'
+                      ? t.chat.switchToVideoNote
+                      : t.chat.switchToVoice
+                  }
+                  className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-muted)] transition-colors hover:text-[var(--musey-accent)]"
+                >
+                  {recordMode === 'voice' ? (
+                    <Video className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    sending ||
+                    !canSendVoice ||
+                    (recordMode === 'video_note' && !canSendMedia) ||
+                    stagedAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
+                  }
+                  onClick={() => {
+                    if (recordMode === 'video_note') {
+                      setVideoNoteModalOpen(true);
+                    } else {
+                      void handleStartVoiceRecording();
+                    }
+                  }}
+                  aria-label={
+                    recordMode === 'video_note'
+                      ? t.chat.recordVideoNote
+                      : t.chat.recordVoice
+                  }
+                  className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    recordMode === 'video_note'
+                      ? 'border-[var(--musey-accent)]/50 bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                      : 'border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
+                  }`}
+                >
+                  {recordMode === 'video_note' ? (
+                    <Video className="h-[18px] w-[18px]" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
 
               <button
                 type="submit"
@@ -3082,61 +3568,304 @@ export function ChatThreadPanel({
         />
       ) : null}
 
+      {videoNoteModalOpen ? (
+        <VideoNoteRecorder
+          onRecorded={(file, durMs) => void handleSendVideoNote(file, durMs)}
+          onCancel={() => setVideoNoteModalOpen(false)}
+        />
+      ) : null}
+
       <ModalDialog
-        open={Boolean(forwardingMessage)}
-        onClose={() => setForwardingMessage(null)}
-        title={t.chat.forwardModalTitle}
-        subtitle={t.chat.forwardModalSubtitle}
+        open={Boolean(actionMenuMsg)}
+        onClose={() => setActionMenuMsg(null)}
+        title={t.chat.messageActionsAria}
         closeLabel={t.common.close}
       >
-        <div className="space-y-2">
-          {conversations.length === 0 ? (
-            <p className="py-4 text-center text-xs text-[var(--musey-text-muted)]">
-              {t.sidebar.chatsEmptyTitle}
-            </p>
-          ) : (
-            <ul className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-              {conversations.map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    disabled={Boolean(forwardingBusyConvId)}
-                    onClick={() => void handleForwardToConversation(item.id)}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 py-2 text-left hover:border-[var(--musey-accent)] disabled:opacity-60"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <UserAvatar
-                        name={item.peer?.displayName || item.title}
-                        avatarUrl={item.avatarUrl}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
-                          {item.peer?.displayName ||
-                            (item.title === 'Direct Conversation'
-                              ? t.chat.directFallbackTitle
-                              : item.title)}
-                        </p>
-                        {item.handle ? (
-                          <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
-                            @{item.handle}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--musey-accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--musey-accent)]">
-                      {forwardingBusyConvId === item.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Forward className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>{t.chat.forwardAction}</span>
-                    </span>
-                  </button>
-                </li>
+        {actionMenuMsg ? (
+          <div className="space-y-4">
+            <div className="flex items-center justify-around rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-2">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    void handleToggleReaction(actionMenuMsg.id, emoji);
+                    setActionMenuMsg(null);
+                  }}
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-xl transition-transform hover:scale-110 hover:bg-[var(--musey-bg-hover)]"
+                >
+                  {emoji}
+                </button>
               ))}
-            </ul>
-          )}
+            </div>
+
+            <div className="grid gap-1.5">
+              {!(isChannel || actionMenuMsg.authorDisplayMode === 'channel') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMessage(null);
+                    setReplyingTo(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <Reply className="h-4 w-4 text-[var(--musey-accent)]" />
+                  <span>{t.chat.replyAction}</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setForwardingMessages([actionMenuMsg]);
+                  setActionMenuMsg(null);
+                }}
+                className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+              >
+                <Forward className="h-4 w-4 text-[var(--musey-accent)]" />
+                <span>{t.chat.forwardAction}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode(true);
+                  setSelectedMsgIds(new Set([actionMenuMsg.id]));
+                  setActionMenuMsg(null);
+                }}
+                className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+              >
+                <CheckSquare className="h-4 w-4 text-[var(--musey-teal)]" />
+                <span>{t.chat.selectMultipleAction}</span>
+              </button>
+
+              {actionMenuMsg.body ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyMessage(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <Copy className="h-4 w-4 text-[var(--musey-text-secondary)]" />
+                  <span>{t.chat.copyAction}</span>
+                </button>
+              ) : null}
+
+              {canPinMessage ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isPinned = conversation.pinnedMessageId === actionMenuMsg.id;
+                    void handleTogglePinMessage(isPinned ? null : actionMenuMsg.id);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <Pin className="h-4 w-4 text-[var(--musey-accent)]" />
+                  <span>
+                    {conversation.pinnedMessageId === actionMenuMsg.id
+                      ? t.chat.unpinAction
+                      : t.chat.pinAction}
+                  </span>
+                </button>
+              ) : null}
+
+              {(isChannel
+                ? canEditChannelPost
+                : actionMenuMsg.senderId === currentUserId) &&
+              actionMenuMsg.body ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplyingTo(null);
+                    setEditingMessage(actionMenuMsg);
+                    setDraft(actionMenuMsg.body ?? '');
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                >
+                  <Pencil className="h-4 w-4 text-[var(--musey-text-secondary)]" />
+                  <span>{t.chat.editAction}</span>
+                </button>
+              ) : null}
+
+              {actionMenuMsg.senderId === currentUserId || canDeleteOtherMessage ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteMsg(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-danger)] hover:bg-[var(--musey-danger-soft)]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>{t.chat.deleteAction}</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </ModalDialog>
+
+      <ModalDialog
+        open={forwardingMessages.length > 0}
+        onClose={() => {
+          setForwardingMessages([]);
+          setForwardSearch('');
+        }}
+        title={t.chat.forwardModalTitle}
+        subtitle={
+          forwardingMessages.length > 1
+            ? formatText(t.chat.forwardMultipleSubtitle, {
+                count: forwardingMessages.length,
+              })
+            : t.chat.forwardModalSubtitle
+        }
+        closeLabel={t.common.close}
+      >
+        <div className="space-y-3">
+          <div className="relative flex items-center">
+            <Search
+              className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--musey-text-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={forwardSearch}
+              onChange={(e) => setForwardSearch(e.target.value)}
+              placeholder={t.chat.forwardSearchPlaceholder}
+              className="musey-input w-full rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] pr-3 pl-9 text-sm text-[var(--musey-text-primary)]"
+            />
+          </div>
+
+          {(() => {
+            const q = forwardSearch.trim().toLowerCase().replace(/^@+/, '');
+            const filteredConvs = conversations.filter((item) => {
+              if (!q) return true;
+              const name = (item.peer?.displayName || item.title).toLowerCase();
+              const handle = item.handle?.toLowerCase() ?? '';
+              return name.includes(q) || handle.includes(q);
+            });
+            const existingPeerIds = new Set(
+              conversations
+                .filter((c) => c.type === 'direct' && c.peer?.id)
+                .map((c) => c.peer!.id),
+            );
+            const filteredContacts = contacts.filter((c) => {
+              if (existingPeerIds.has(c.contactUserId)) return false;
+              if (!q) return true;
+              return (
+                c.user.displayName.toLowerCase().includes(q) ||
+                c.user.username.toLowerCase().includes(q)
+              );
+            });
+
+            if (filteredConvs.length === 0 && filteredContacts.length === 0) {
+              return (
+                <p className="py-4 text-center text-xs text-[var(--musey-text-muted)]">
+                  {t.sidebar.chatsEmptyTitle}
+                </p>
+              );
+            }
+
+            return (
+              <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
+                {filteredConvs.length > 0 ? (
+                  <ul className="space-y-1.5">
+                    {filteredConvs.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          disabled={Boolean(forwardingBusyKey)}
+                          onClick={() => void handleForwardToConversation(item.id)}
+                          className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 py-2.5 text-left hover:border-[var(--musey-accent)] disabled:opacity-60"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <UserAvatar
+                              name={item.peer?.displayName || item.title}
+                              avatarUrl={item.avatarUrl}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                                {item.peer?.displayName ||
+                                  (item.title === 'Direct Conversation'
+                                    ? t.chat.directFallbackTitle
+                                    : item.title)}
+                              </p>
+                              {item.handle ? (
+                                <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
+                                  @{item.handle}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 rounded-xl bg-[var(--musey-accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--musey-accent)]">
+                            {forwardingBusyKey === `conv:${item.id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{t.chat.forwardAction}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+
+                {filteredContacts.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <p className="px-1 text-[11px] font-semibold tracking-wide text-[var(--musey-text-muted)] uppercase">
+                      {t.contacts.savedContactsTitle}
+                    </p>
+                    <ul className="space-y-1.5">
+                      {filteredContacts.map((contact) => (
+                        <li key={contact.contactUserId}>
+                          <button
+                            type="button"
+                            disabled={Boolean(forwardingBusyKey)}
+                            onClick={() =>
+                              void handleForwardToContact(contact.contactUserId)
+                            }
+                            className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 py-2.5 text-left hover:border-[var(--musey-accent)] disabled:opacity-60"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <UserAvatar
+                                name={contact.user.displayName}
+                                avatarUrl={contact.user.avatarUrl}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                                  {contact.user.displayName}
+                                </p>
+                                <p className="truncate font-mono text-xs text-[var(--musey-accent)]">
+                                  @{contact.user.username}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="inline-flex items-center gap-1 rounded-xl bg-[var(--musey-accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--musey-accent)]">
+                              {forwardingBusyKey ===
+                              `user:${contact.contactUserId}` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              <span>{t.chat.forwardAction}</span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
         </div>
       </ModalDialog>
 
