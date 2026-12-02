@@ -187,6 +187,12 @@ export function ConversationSidebar({
     axis: 'x' | 'y' | null;
   } | null>(null);
 
+  useEffect(() => {
+    setSwipeOpenConvId(null);
+    setSwipeDragState(null);
+    swipeTouchRef.current = null;
+  }, [selectedConversationId, activeFolderId, archiveViewOpen, activeSection]);
+
   const [contextMenuState, setContextMenuState] = useState<{
     conv: ConversationSummary;
     x: number;
@@ -928,7 +934,15 @@ export function ConversationSidebar({
                   >
                     <div
                       aria-hidden={activeOffsetX === 0}
-                      style={{ width: SWIPE_TRAY_WIDTH }}
+                      style={{
+                        width: SWIPE_TRAY_WIDTH,
+                        visibility: activeOffsetX === 0 ? 'hidden' : 'visible',
+                        pointerEvents: activeOffsetX === 0 ? 'none' : 'auto',
+                        transition:
+                          activeOffsetX === 0
+                            ? 'visibility 0s linear 220ms'
+                            : 'none',
+                      }}
                       className="absolute inset-y-0 right-0 flex items-stretch overflow-hidden rounded-r-2xl"
                     >
                       {onTogglePin && !conv.isArchived ? (
