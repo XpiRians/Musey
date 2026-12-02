@@ -430,6 +430,7 @@ export interface ConversationSummary {
   defaultMemberPermissions?: Partial<GroupMemberPermissions> | null;
   unreadCount: number;
   isPinned: boolean;
+  pinnedOrder?: number;
   isMuted: boolean;
   isArchived: boolean;
   pinnedMessageId?: string | null;
@@ -440,6 +441,15 @@ export interface ConversationSummary {
   peerLastDeliveredAt?: string | null;
   peerLastReadAt: string | null;
   peer: PublicUserSummary | null;
+}
+
+export interface ChatFolderDto {
+  id: string;
+  title: string;
+  icon: string;
+  sortOrder: number;
+  includeTypes: ConversationType[];
+  conversationIds: string[];
 }
 
 export interface NotificationItem {

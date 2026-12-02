@@ -29,8 +29,10 @@ import {
   type AppearanceSettingsDto,
   type AuthUserSummary,
   type CallSessionDto,
+  type ChatFolderDto,
   type ContactItem,
   type ConversationSummary,
+  type ConversationType,
   type MessageItem,
   type NotificationItem,
   type NotificationPreferencesDto,
@@ -44,13 +46,17 @@ import {
   addContactApi,
   blockUserApi,
   createCallApi,
+  createChatFolderApi,
+  deleteChatFolderApi,
   fetchAppearanceSettingsApi,
   fetchHealthStatus,
   fetchMyProfile,
   fetchNotificationPreferencesApi,
   fetchStageRoadmap,
+  leaveCommunityApi,
   listBlockedUsersApi,
   listCallsApi,
+  listChatFoldersApi,
   listContactsApi,
   listConversationsApi,
   listNotificationsApi,
@@ -60,11 +66,13 @@ import {
   markNotificationsReadApi,
   openDirectConversationApi,
   removeContactApi,
+  reorderChatFoldersApi,
   savePushSubscriptionApi,
   searchUsersApi,
   touchLastSeenApi,
   unblockUserApi,
   updateAppearanceSettingsApi,
+  updateChatFolderApi,
   updateConversationPreferencesApi,
   updateNotificationPreferencesApi,
   type HealthResponseData,
@@ -82,10 +90,11 @@ import {
   toggleTwoStateColorScheme,
   useColorSchemeState,
 } from '@/client/theme';
-import { translateApiError } from '@/i18n';
+import { formatText, translateApiError } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 import { MuseyLogo } from '@/components/brand/MuseyLogo';
 import { ModalDialog } from '@/components/common/ModalDialog';
+import { useToast } from '@/components/common/TgToast';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { CallOverlay } from './CallOverlay';
 import { ChannelCommentsModal } from './ChannelCommentsModal';
@@ -121,10 +130,33 @@ interface MessengerShellProps {
   initialContacts: ContactItem[];
 }
 
+const SIDEBAR_WIDTH_STORAGE_KEY = 'musey:sidebar-width';
+const SIDEBAR_DEFAULT_WIDTH = 352;
+const SIDEBAR_MIN_WIDTH = 280;
+const SIDEBAR_MAX_WIDTH = 520;
+
+function readStoredSidebarWidth(): number {
+  if (typeof window === 'undefined') return SIDEBAR_DEFAULT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const num = Number.parseInt(raw ?? '', 10);
+    if (Number.isFinite(num) && num >= SIDEBAR_MIN_WIDTH && num <= SIDEBAR_MAX_WIDTH) {
+      return num;
+    }
+  } catch {
+    // Ignore storage read blocks.
+  }
+  return SIDEBAR_DEFAULT_WIDTH;
+}
+
 function sortByRecent(items: ConversationSummary[]): ConversationSummary[] {
   return [...items].sort((a, b) => {
     const pinDiff = (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
     if (pinDiff !== 0) return pinDiff;
+    if (a.isPinned && b.isPinned) {
+      const orderDiff = (a.pinnedOrder ?? 0) - (b.pinnedOrder ?? 0);
+      if (orderDiff !== 0) return orderDiff;
+    }
     const tA = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0;
     const tB = b.lastMessageAt ? Date.parse(b.lastMessageAt) : 0;
     return tB - tA;
@@ -159,6 +191,63 @@ function playNotificationTone() {
   }
 }
 
+function formatPeerPresenceLabel(
+  peer: PublicUserSummary,
+  isOnline: boolean,
+  isBlocked: boolean,
+  nowMs: number,
+  locale: string,
+  chatStrings: {
+    onlineStatus: string;
+    offlineStatus: string;
+    lastSeenRecently: string;
+    lastSeenMinutesAgo: string;
+    lastSeenTodayAt: string;
+    lastSeenYesterdayAt: string;
+    lastSeenOnDate: string;
+  },
+): string {
+  if (isBlocked || peer.onlineAllowed === false) {
+    return chatStrings.lastSeenRecently;
+  }
+  if (isOnline) {
+    return chatStrings.onlineStatus;
+  }
+  if (!peer.lastSeenAt) {
+    return chatStrings.offlineStatus;
+  }
+  const seenMs = Date.parse(peer.lastSeenAt);
+  if (!Number.isFinite(seenMs)) {
+    return chatStrings.offlineStatus;
+  }
+  const diffMin = Math.max(0, Math.floor((nowMs - seenMs) / 60_000));
+  if (diffMin < 10) {
+    return chatStrings.lastSeenRecently;
+  }
+  if (diffMin < 60) {
+    return formatText(chatStrings.lastSeenMinutesAgo, { count: diffMin });
+  }
+  const loc = locale === 'ru' ? 'ru-RU' : 'en-US';
+  const seenDate = new Date(seenMs);
+  const nowDate = new Date(nowMs);
+  const yesterdayDate = new Date(nowMs - 86_400_000);
+  const timeText = new Intl.DateTimeFormat(loc, {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(seenDate);
+  if (seenDate.toDateString() === nowDate.toDateString()) {
+    return formatText(chatStrings.lastSeenTodayAt, { time: timeText });
+  }
+  if (seenDate.toDateString() === yesterdayDate.toDateString()) {
+    return formatText(chatStrings.lastSeenYesterdayAt, { time: timeText });
+  }
+  const dateText = new Intl.DateTimeFormat(loc, {
+    day: 'numeric',
+    month: 'short',
+  }).format(seenDate);
+  return formatText(chatStrings.lastSeenOnDate, { date: dateText });
+}
+
 export function MessengerShell({
   initialHealth,
   initialStages,
@@ -169,6 +258,22 @@ export function MessengerShell({
 }: MessengerShellProps) {
   const router = useRouter();
   const { locale, t, setLocale } = useI18n();
+  const { showToast } = useToast();
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    readStoredSidebarWidth(),
+  );
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [chatFolders, setChatFolders] = useState<ChatFolderDto[]>([]);
+  const [typingByConvId, setTypingByConvId] = useState<Record<string, boolean>>({});
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const archivedConvIdsRef = useRef<Set<string>>(new Set());
   const modalSearchId = useId();
 
   const [activeSection, setActiveSection] = useState<NavSection>('chats');
@@ -298,6 +403,9 @@ export function MessengerShell({
     mutedConvIdsRef.current = new Set(
       conversations.filter((c) => c.isMuted).map((c) => c.id),
     );
+    archivedConvIdsRef.current = new Set(
+      conversations.filter((c) => c.isArchived).map((c) => c.id),
+    );
     const peerIds = new Set<string>();
     for (const conv of conversations) {
       if (conv.peer?.id) peerIds.add(conv.peer.id);
@@ -356,7 +464,7 @@ export function MessengerShell({
     let cancelled = false;
     void (async () => {
       try {
-        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes, appRes] =
+        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes, appRes, foldersRes] =
           await Promise.all([
             fetchHealthStatus(),
             fetchStageRoadmap(),
@@ -364,6 +472,7 @@ export function MessengerShell({
             fetchNotificationPreferencesApi(),
             listBlockedUsersApi(),
             fetchAppearanceSettingsApi(),
+            listChatFoldersApi(),
           ]);
         if (!cancelled && healthRes.ok) setHealth(healthRes.data);
         if (!cancelled && roadmapRes.ok) setStages(roadmapRes.data.stages);
@@ -371,6 +480,7 @@ export function MessengerShell({
         if (!cancelled && prefsRes.ok) setNotificationPrefs(prefsRes.data);
         if (!cancelled && blocksRes.ok) setBlockedUsers(blocksRes.data);
         if (!cancelled && appRes.ok) setAppearance(appRes.data);
+        if (!cancelled && foldersRes.ok) setChatFolders(foldersRes.data);
       } catch {
         // Keep SSR snapshot on transient errors.
       }
@@ -621,11 +731,25 @@ export function MessengerShell({
             const shouldIncrementUnread =
               normalizedRow.sender_id !== initialUser.id && !isViewingThread;
 
-            if (
+            const wasArchived = archivedConvIdsRef.current.has(
+              normalizedRow.conversation_id,
+            );
+            const isMutedConv = mutedConvIdsRef.current.has(
+              normalizedRow.conversation_id,
+            );
+            const unarchiveNow =
+              wasArchived &&
+              !isMutedConv &&
+              normalizedRow.sender_id !== initialUser.id &&
+              !blockedIdsRef.current.has(normalizedRow.sender_id);
+
+            const shouldNotify =
               shouldIncrementUnread &&
-              !mutedConvIdsRef.current.has(normalizedRow.conversation_id) &&
-              !blockedIdsRef.current.has(normalizedRow.sender_id)
-            ) {
+              !isMutedConv &&
+              !(wasArchived && isMutedConv) &&
+              !blockedIdsRef.current.has(normalizedRow.sender_id);
+
+            if (shouldNotify) {
               if (notificationPrefsRef.current.soundEnabled) {
                 playNotificationTone();
               }
@@ -672,6 +796,7 @@ export function MessengerShell({
                   c.id === normalizedRow.conversation_id
                     ? {
                         ...c,
+                        isArchived: unarchiveNow ? false : c.isArchived,
                         lastMessagePreview: normalizedRow.deleted_at
                           ? c.lastMessagePreview
                           : fallbackPreview || c.lastMessagePreview,
@@ -1508,6 +1633,174 @@ export function MessengerShell({
     [],
   );
 
+  const handleToggleChatArchive = useCallback(
+    async (conversationId: string, currentlyArchived: boolean) => {
+      const nextArchived = !currentlyArchived;
+      setConversations((prev) =>
+        sortByRecent(
+          prev.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  isArchived: nextArchived,
+                  isPinned: nextArchived ? false : c.isPinned,
+                }
+              : c,
+          ),
+        ),
+      );
+      const res = await updateConversationPreferencesApi(conversationId, {
+        isArchived: nextArchived,
+        ...(nextArchived ? { isPinned: false } : {}),
+      });
+      if (!res.ok) {
+        setConversations((prev) =>
+          sortByRecent(
+            prev.map((c) =>
+              c.id === conversationId ? { ...c, isArchived: currentlyArchived } : c,
+            ),
+          ),
+        );
+        showToast(translateApiError(locale, res.error.code, res.error.message), 'error');
+      }
+    },
+    [locale, showToast],
+  );
+
+  const handleMovePinOrder = useCallback(
+    async (conversationId: string, direction: 'up' | 'down') => {
+      const pinnedList = conversations.filter((c) => c.isPinned && !c.isArchived);
+      const idx = pinnedList.findIndex((c) => c.id === conversationId);
+      if (idx < 0) return;
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= pinnedList.length) return;
+
+      const reordered = [...pinnedList];
+      const [item] = reordered.splice(idx, 1);
+      reordered.splice(swapIdx, 0, item);
+
+      const orderMap = new Map<string, number>();
+      reordered.forEach((c, i) => orderMap.set(c.id, i));
+
+      setConversations((prev) =>
+        sortByRecent(
+          prev.map((c) =>
+            orderMap.has(c.id) ? { ...c, pinnedOrder: orderMap.get(c.id)! } : c,
+          ),
+        ),
+      );
+
+      for (const [cid, ord] of orderMap.entries()) {
+        void updateConversationPreferencesApi(cid, { pinnedOrder: ord });
+      }
+    },
+    [conversations],
+  );
+
+  const handleDeleteConversation = useCallback(
+    async (conversationId: string): Promise<UiActionResult> => {
+      const res = await leaveCommunityApi(conversationId);
+      if (!res.ok) {
+        const errMsg = translateApiError(locale, res.error.code, res.error.message);
+        showToast(errMsg, 'error');
+        return { ok: false, error: errMsg };
+      }
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      setSelectedConversationId((prev) => {
+        if (prev !== conversationId) return prev;
+        setMobilePane('list');
+        return null;
+      });
+      return { ok: true };
+    },
+    [locale, showToast],
+  );
+
+  const handleCreateFolder = useCallback(
+    async (payload: {
+      title: string;
+      icon?: string;
+      includeTypes?: ConversationType[];
+      conversationIds?: string[];
+    }): Promise<UiActionResult> => {
+      const res = await createChatFolderApi(payload);
+      if (!res.ok) {
+        const msg = translateApiError(locale, res.error.code, res.error.message);
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+      setChatFolders((prev) => [...prev, res.data]);
+      return { ok: true };
+    },
+    [locale, showToast],
+  );
+
+  const handleUpdateFolder = useCallback(
+    async (
+      folderId: string,
+      patch: {
+        title?: string;
+        icon?: string;
+        includeTypes?: ConversationType[];
+        conversationIds?: string[];
+      },
+    ): Promise<UiActionResult> => {
+      const res = await updateChatFolderApi(folderId, patch);
+      if (!res.ok) {
+        const msg = translateApiError(locale, res.error.code, res.error.message);
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+      setChatFolders((prev) =>
+        prev.map((f) => (f.id === folderId ? res.data : f)),
+      );
+      return { ok: true };
+    },
+    [locale, showToast],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (folderId: string) => {
+      const snapshot = chatFolders;
+      setChatFolders((prev) => prev.filter((f) => f.id !== folderId));
+      const res = await deleteChatFolderApi(folderId);
+      if (!res.ok) {
+        setChatFolders(snapshot);
+        showToast(translateApiError(locale, res.error.code, res.error.message), 'error');
+      }
+    },
+    [chatFolders, locale, showToast],
+  );
+
+  const handleReorderFolders = useCallback(
+    async (folderIds: string[]) => {
+      const orderMap = new Map(folderIds.map((id, i) => [id, i]));
+      setChatFolders((prev) =>
+        [...prev]
+          .map((f) => ({ ...f, sortOrder: orderMap.get(f.id) ?? f.sortOrder }))
+          .sort((a, b) => a.sortOrder - b.sortOrder),
+      );
+      const res = await reorderChatFoldersApi(folderIds);
+      if (res.ok) {
+        setChatFolders(res.data);
+      }
+    },
+    [],
+  );
+
+  const commitSidebarWidth = useCallback((widthPx: number) => {
+    const clamped = Math.min(
+      SIDEBAR_MAX_WIDTH,
+      Math.max(SIDEBAR_MIN_WIDTH, Math.round(widthPx)),
+    );
+    setSidebarWidth(clamped);
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage write failure.
+    }
+  }, []);
+
   const handleToggleBlock = useCallback(
     async (
       targetUserId: string,
@@ -1647,13 +1940,25 @@ export function MessengerShell({
       >
         <ConversationSidebar
           visibleOnMobile={mobilePane === 'list'}
+          desktopWidthPx={sidebarWidth}
           activeSection={activeSection}
           currentUserId={initialUser.id}
           conversations={conversations}
+          folders={chatFolders}
+          typingConvIds={typingByConvId}
           selectedConversationId={selectedConversationId}
           onlineUserIds={onlineUserIds}
           onSelectConversation={handleSelectConversation}
           onStartDirectChat={handleStartDirectChat}
+          onTogglePin={handleToggleChatPin}
+          onToggleMute={handleToggleChatMute}
+          onToggleArchive={handleToggleChatArchive}
+          onMovePinOrder={handleMovePinOrder}
+          onDeleteConversation={handleDeleteConversation}
+          onCreateFolder={handleCreateFolder}
+          onUpdateFolder={handleUpdateFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onReorderFolders={handleReorderFolders}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           activeFilter={activeFilter}
@@ -1685,6 +1990,63 @@ export function MessengerShell({
           onOpenProfile={setProfileModalUserId}
           unreadNotifications={unreadNotificationsCount}
           searchInputRef={searchInputRef}
+        />
+
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t.sidebar.resizeSidebarAria}
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={sidebarWidth}
+          onDoubleClick={() => commitSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              commitSidebarWidth(sidebarWidth - 16);
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              commitSidebarWidth(sidebarWidth + 16);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              commitSidebarWidth(SIDEBAR_MIN_WIDTH);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              commitSidebarWidth(SIDEBAR_MAX_WIDTH);
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            const startX = e.clientX;
+            const startWidth = sidebarWidth;
+            setResizingSidebar(true);
+            const onMove = (moveEvent: PointerEvent) => {
+              const delta = moveEvent.clientX - startX;
+              const next = Math.min(
+                SIDEBAR_MAX_WIDTH,
+                Math.max(SIDEBAR_MIN_WIDTH, Math.round(startWidth + delta)),
+              );
+              setSidebarWidth(next);
+            };
+            const onUp = (upEvent: PointerEvent) => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+              setResizingSidebar(false);
+              commitSidebarWidth(startWidth + (upEvent.clientX - startX));
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          }}
+          title={t.sidebar.resizeSidebarAria}
+          className={`hidden w-[5px] shrink-0 cursor-col-resize items-center justify-center transition-colors select-none md:flex ${
+            resizingSidebar
+              ? 'bg-[var(--tg-accent)]/60'
+              : 'bg-transparent hover:bg-[var(--tg-accent)]/35'
+          }`}
         />
 
         <main
@@ -1742,7 +2104,7 @@ export function MessengerShell({
               : 'translate-x-full pointer-events-none md:pointer-events-auto'
           }`}
         >
-          <header className="musey-glass musey-theme-transition flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--musey-border)]/70 px-2.5 pt-safe sm:min-h-16 sm:gap-3 sm:px-5">
+          <header className="tg-header-surface musey-theme-transition flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--tg-border)] px-2.5 pt-safe sm:min-h-16 sm:gap-3 sm:px-5">
             <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
@@ -1753,42 +2115,65 @@ export function MessengerShell({
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
 
-              {activeSection === 'chats' && activeConversation?.peer ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProfileModalUserId(activeConversation.peer!.id)
-                  }
-                  className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left hover:bg-[var(--musey-bg-hover)]"
-                >
-                  <UserAvatar
-                    name={activeConversation.title}
-                    avatarUrl={activeConversation.avatarUrl}
-                    size="sm"
-                    isOnline={onlineUserIds.has(activeConversation.peer.id)}
-                  />
-                  <div className="min-w-0">
-                    <h1 className="truncate text-[15px] font-semibold leading-tight tracking-tight text-[var(--musey-text-primary)]">
-                      {activeConversationTitle || activeConversation.title}
-                    </h1>
-                    <p
-                      className={`truncate text-[11px] leading-tight ${
-                        peerTypingConvId === activeConversation.id
-                          ? 'font-medium text-[var(--musey-accent)]'
-                          : onlineUserIds.has(activeConversation.peer.id)
-                            ? 'font-medium text-[var(--musey-teal)]'
-                            : 'text-[var(--musey-text-muted)]'
-                      }`}
-                    >
-                      {peerTypingConvId === activeConversation.id
-                        ? t.chat.typingIndicator
-                        : onlineUserIds.has(activeConversation.peer.id)
-                          ? t.chat.onlineStatus
-                          : t.chat.offlineStatus}
-                    </p>
-                  </div>
-                </button>
-              ) : activeSection === 'chats' && activeConversation ? (
+              {activeSection === 'chats' && activeConversation?.peer ? (() => {
+                const peer = activeConversation.peer;
+                const peerBlocked = blockedUserIdSet.has(peer.id);
+                const canSeeOnline = !peerBlocked && peer.onlineAllowed !== false;
+                const peerIsOnline = canSeeOnline && onlineUserIds.has(peer.id);
+                const isTypingNow =
+                  peerTypingConvId === activeConversation.id &&
+                  canSeeOnline &&
+                  profile?.onlineVisibility !== 'nobody';
+                const statusLabel = formatPeerPresenceLabel(
+                  peer,
+                  peerIsOnline,
+                  peerBlocked,
+                  nowTickMs,
+                  locale,
+                  t.chat,
+                );
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setProfileModalUserId(peer.id)}
+                    className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left hover:bg-[var(--musey-bg-hover)]"
+                  >
+                    <UserAvatar
+                      name={activeConversation.title}
+                      avatarUrl={activeConversation.avatarUrl}
+                      size="sm"
+                      isOnline={peerIsOnline}
+                    />
+                    <div className="min-w-0">
+                      <h1 className="truncate text-[15px] font-semibold leading-tight tracking-tight text-[var(--musey-text-primary)]">
+                        {activeConversationTitle || activeConversation.title}
+                      </h1>
+                      <p
+                        className={`truncate text-[11px] leading-tight ${
+                          isTypingNow
+                            ? 'font-medium text-[var(--tg-accent)]'
+                            : peerIsOnline
+                              ? 'font-medium text-[var(--tg-teal)]'
+                              : 'text-[var(--tg-text-muted)]'
+                        }`}
+                      >
+                        {isTypingNow ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="tg-typing-dots inline-flex items-center gap-0.5" aria-hidden="true">
+                              <span />
+                              <span />
+                              <span />
+                            </span>
+                            <span>{t.chat.typingIndicator}</span>
+                          </span>
+                        ) : (
+                          statusLabel
+                        )}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })() : activeSection === 'chats' && activeConversation ? (
                 <button
                   type="button"
                   onClick={() => setManageCommunityOpen(true)}
@@ -1811,13 +2196,22 @@ export function MessengerShell({
                     <p
                       className={`truncate text-[11px] leading-tight ${
                         peerTypingConvId === activeConversation.id
-                          ? 'font-medium text-[var(--musey-accent)]'
-                          : 'text-[var(--musey-text-muted)]'
+                          ? 'font-medium text-[var(--tg-accent)]'
+                          : 'text-[var(--tg-text-muted)]'
                       }`}
                     >
-                      {peerTypingConvId === activeConversation.id
-                        ? t.chat.typingIndicator
-                        : `${activeConversation.handle ? `@${activeConversation.handle} · ` : ''}${activeConversation.memberCount ?? 0}`}
+                      {peerTypingConvId === activeConversation.id ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="tg-typing-dots inline-flex items-center gap-0.5" aria-hidden="true">
+                            <span />
+                            <span />
+                            <span />
+                          </span>
+                          <span>{t.chat.typingIndicator}</span>
+                        </span>
+                      ) : (
+                        `${activeConversation.handle ? `@${activeConversation.handle} · ` : ''}${activeConversation.memberCount ?? 0}`
+                      )}
                     </p>
                   </div>
                 </button>
@@ -2089,6 +2483,8 @@ export function MessengerShell({
                 realtimeState={realtimeState}
                 isPeerOnline={Boolean(
                   activeConversation.peer &&
+                    !blockedUserIdSet.has(activeConversation.peer.id) &&
+                    activeConversation.peer.onlineAllowed !== false &&
                     onlineUserIds.has(activeConversation.peer.id),
                 )}
                 syncVersion={syncVersion}
@@ -2099,9 +2495,26 @@ export function MessengerShell({
                 onOpenComments={(post) => setCommentsPost(post)}
                 onOpenProfile={setProfileModalUserId}
                 onSelectConversation={handleSelectConversation}
-                onPeerTypingChange={(isTyping) =>
-                  setPeerTypingConvId(isTyping ? activeConversation.id : null)
-                }
+                onPeerTypingChange={(isTyping) => {
+                  const conv = activeConversation;
+                  const peerBlocked = conv.peer
+                    ? blockedUserIdSet.has(conv.peer.id)
+                    : false;
+                  const peerHidesOnline = conv.peer?.onlineAllowed === false;
+                  const canShowTyping =
+                    !peerBlocked &&
+                    !peerHidesOnline &&
+                    profile?.onlineVisibility !== 'nobody';
+                  const allowedTyping = Boolean(isTyping && canShowTyping);
+                  setPeerTypingConvId(allowedTyping ? conv.id : null);
+                  setTypingByConvId((prev) => {
+                    if (Boolean(prev[conv.id]) === allowedTyping) return prev;
+                    const next = { ...prev };
+                    if (allowedTyping) next[conv.id] = true;
+                    else delete next[conv.id];
+                    return next;
+                  });
+                }}
                 onVideoNoteStart={(onRecorded) =>
                   setVideoNoteSession({
                     conversationId: activeConversation.id,

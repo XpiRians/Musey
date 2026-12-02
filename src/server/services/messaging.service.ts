@@ -87,6 +87,8 @@ interface SyncStateRow {
   peer_last_delivered_at?: string | null;
   is_muted?: boolean;
   is_pinned?: boolean;
+  is_archived?: boolean;
+  pinned_order?: number | null;
 }
 
 const MESSAGE_COLUMNS_V8 =
@@ -499,8 +501,9 @@ export async function listMyConversations(
         defaultMemberPermissions: conv.default_member_permissions ?? null,
         unreadCount: sync?.unread_count ?? 0,
         isPinned: Boolean(sync?.is_pinned),
+        pinnedOrder: sync?.pinned_order ?? 0,
         isMuted: Boolean(sync?.is_muted),
-        isArchived: false,
+        isArchived: Boolean(sync?.is_archived),
         pinnedMessageId: conv.pinned_message_id ?? null,
         pinnedAt: conv.pinned_at ?? null,
         lastMessagePreview: conv.last_message_preview,
@@ -513,6 +516,10 @@ export async function listMyConversations(
     })
     .sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      if (a.isPinned && b.isPinned) {
+        const orderDiff = (a.pinnedOrder ?? 0) - (b.pinnedOrder ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+      }
       const tA = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0;
       const tB = b.lastMessageAt ? Date.parse(b.lastMessageAt) : 0;
       return tB - tA;
@@ -1549,29 +1556,70 @@ export async function updateConversationMemberState(
   supabase: SupabaseClient,
   conversationId: string,
   userId: string,
-  updates: { isMuted?: boolean; isPinned?: boolean },
+  updates: {
+    isMuted?: boolean;
+    isPinned?: boolean;
+    isArchived?: boolean;
+    pinnedOrder?: number;
+  },
 ): Promise<
-  | { ok: true; data: { conversationId: string; isMuted?: boolean; isPinned?: boolean } }
+  | {
+      ok: true;
+      data: {
+        conversationId: string;
+        isMuted?: boolean;
+        isPinned?: boolean;
+        isArchived?: boolean;
+        pinnedOrder?: number;
+      };
+    }
   | { ok: false; code: 'FORBIDDEN' | 'INTERNAL_ERROR'; message: string }
 > {
-  const patch: Record<string, boolean> = {};
+  const patch: Record<string, boolean | number> = {};
   if (updates.isMuted !== undefined) patch.is_muted = updates.isMuted;
   if (updates.isPinned !== undefined) patch.is_pinned = updates.isPinned;
+  if (updates.isArchived !== undefined) patch.is_archived = updates.isArchived;
+  if (updates.pinnedOrder !== undefined) patch.pinned_order = updates.pinnedOrder;
 
   const { data, error } = await supabase
     .from('conversation_members')
     .update(patch)
     .eq('conversation_id', conversationId)
     .eq('user_id', userId)
-    .select('conversation_id, is_muted, is_pinned')
+    .select('conversation_id, is_muted, is_pinned, is_archived, pinned_order')
     .maybeSingle();
 
   if (error) {
     if (error.code === '42703') {
+      if (updates.isMuted !== undefined || updates.isPinned !== undefined) {
+        const legacyPatch: Record<string, boolean> = {};
+        if (updates.isMuted !== undefined) legacyPatch.is_muted = updates.isMuted;
+        if (updates.isPinned !== undefined) legacyPatch.is_pinned = updates.isPinned;
+        const legacy = await supabase
+          .from('conversation_members')
+          .update(legacyPatch)
+          .eq('conversation_id', conversationId)
+          .eq('user_id', userId)
+          .select('conversation_id, is_muted, is_pinned')
+          .maybeSingle();
+        if (!legacy.error && legacy.data) {
+          const r = legacy.data as { is_muted: boolean; is_pinned: boolean };
+          return {
+            ok: true,
+            data: {
+              conversationId,
+              isMuted: r.is_muted,
+              isPinned: r.is_pinned,
+              isArchived: false,
+              pinnedOrder: 0,
+            },
+          };
+        }
+      }
       return {
         ok: false,
         code: 'INTERNAL_ERROR',
-        message: 'Conversation preferences require migration 0006.',
+        message: 'Archive & pin order require migration 0010.',
       };
     }
     return { ok: false, code: 'INTERNAL_ERROR', message: 'Could not update conversation preferences.' };
@@ -1581,13 +1629,20 @@ export async function updateConversationMemberState(
     return { ok: false, code: 'FORBIDDEN', message: 'You are not a member of this conversation.' };
   }
 
-  const row = data as { is_muted: boolean; is_pinned: boolean };
+  const row = data as {
+    is_muted: boolean;
+    is_pinned: boolean;
+    is_archived?: boolean;
+    pinned_order?: number;
+  };
   return {
     ok: true,
     data: {
       conversationId,
       isMuted: row.is_muted,
       isPinned: row.is_pinned,
+      isArchived: Boolean(row.is_archived),
+      pinnedOrder: row.pinned_order ?? 0,
     },
   };
 }

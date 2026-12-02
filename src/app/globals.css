@@ -3,125 +3,243 @@
 :root {
   color-scheme: light dark;
 
-  --musey-bg-canvas-light: #f3f5fa;
-  --musey-bg-canvas-dark: #090c12;
-  --musey-bg-rail-light: #e9edf6;
-  --musey-bg-rail-dark: #0d111a;
-  --musey-bg-surface-light: #ffffff;
-  --musey-bg-surface-dark: #111622;
-  --musey-bg-elevated-light: #f8f9fd;
-  --musey-bg-elevated-dark: #161d2d;
-  --musey-bg-hover-light: #edf1fa;
-  --musey-bg-hover-dark: #1b2436;
-  --musey-bg-active-light: #e2e8fb;
-  --musey-bg-active-dark: #1e2a45;
+  /* Typography & System Stack (Telegram Web K / iOS / Android feel) */
+  --tg-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --tg-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --tg-text-msg-size: 15px;
+  --tg-text-msg-leading: 1.38;
+  --tg-text-meta-size: 11px;
 
-  --musey-border-light: rgba(15, 23, 42, 0.09);
-  --musey-border-dark: rgba(226, 232, 240, 0.09);
-  --musey-border-strong-light: rgba(15, 23, 42, 0.16);
-  --musey-border-strong-dark: rgba(226, 232, 240, 0.16);
+  /* Radii & Shape Tokens (overridable in Stage 4) */
+  --tg-radius-sm: 8px;
+  --tg-radius-md: 12px;
+  --tg-radius-lg: 16px;
+  --tg-radius-bubble: 16px;
+  --tg-radius-tail: 4px;
+  --tg-radius-avatar: 9999px;
 
-  --musey-text-primary-light: #0f172a;
-  --musey-text-primary-dark: #f1f5f9;
-  --musey-text-secondary-light: #475569;
-  --musey-text-secondary-dark: #94a3b8;
-  --musey-text-muted-light: #64748b;
-  --musey-text-muted-dark: #7c8ca3;
+  /* Layout & Density Tokens */
+  --tg-row-height: 64px;
+  --tg-msg-max-width: 460px;
 
-  --musey-accent-light: #3b57f6;
-  --musey-accent-dark: #6882ff;
-  --musey-accent-hover-light: #2b45df;
-  --musey-accent-hover-dark: #8197ff;
-  --musey-accent-soft-light: rgba(59, 87, 246, 0.1);
-  --musey-accent-soft-dark: rgba(104, 130, 255, 0.15);
+  /* Motion Tokens */
+  --tg-anim-duration: 180ms;
+  --tg-anim-ease: cubic-bezier(0.2, 0, 0, 1);
 
-  --musey-teal-light: #0f766e;
-  --musey-teal-dark: #2dd4bf;
-  --musey-teal-soft-light: rgba(15, 118, 110, 0.1);
-  --musey-teal-soft-dark: rgba(45, 212, 191, 0.12);
+  /* Light Theme Defaults */
+  --tg-bg-canvas-light: #e7ebf0;
+  --tg-bg-surface-light: #ffffff;
+  --tg-bg-elevated-light: #f4f4f5;
+  --tg-bg-hover-light: rgba(0, 0, 0, 0.045);
+  --tg-bg-active-light: rgba(51, 144, 236, 0.14);
+  --tg-bg-rail-light: #f7f7f8;
+  --tg-bg-header-light: rgba(255, 255, 255, 0.92);
+  --tg-bg-modal-light: #ffffff;
+  --tg-bg-badge-muted-light: #c4c9cc;
 
-  --musey-amber-light: #b45309;
-  --musey-amber-dark: #fbbf24;
-  --musey-amber-soft-light: rgba(180, 83, 9, 0.1);
-  --musey-amber-soft-dark: rgba(251, 191, 36, 0.13);
+  --tg-border-light: rgba(0, 0, 0, 0.08);
+  --tg-border-strong-light: rgba(0, 0, 0, 0.15);
 
-  --musey-danger-light: #c62828;
-  --musey-danger-dark: #f87171;
-  --musey-danger-soft-light: rgba(198, 40, 40, 0.09);
-  --musey-danger-soft-dark: rgba(248, 113, 113, 0.12);
+  --tg-text-primary-light: #0f172a;
+  --tg-text-secondary-light: #707579;
+  --tg-text-muted-light: #8d9398;
 
-  --musey-scrollbar-thumb-light: rgba(15, 23, 42, 0.22);
-  --musey-scrollbar-thumb-dark: rgba(226, 232, 240, 0.2);
+  --tg-accent-light: #3390ec;
+  --tg-accent-hover-light: #2b7fd4;
+  --tg-accent-soft-light: rgba(51, 144, 236, 0.12);
 
-  --musey-bg-canvas: var(--musey-bg-canvas-light);
-  --musey-bg-rail: var(--musey-bg-rail-light);
-  --musey-bg-surface: var(--musey-bg-surface-light);
-  --musey-bg-elevated: var(--musey-bg-elevated-light);
-  --musey-bg-hover: var(--musey-bg-hover-light);
-  --musey-bg-active: var(--musey-bg-active-light);
-  --musey-border: var(--musey-border-light);
-  --musey-border-strong: var(--musey-border-strong-light);
-  --musey-text-primary: var(--musey-text-primary-light);
-  --musey-text-secondary: var(--musey-text-secondary-light);
-  --musey-text-muted: var(--musey-text-muted-light);
-  --musey-accent: var(--musey-accent-light);
-  --musey-accent-hover: var(--musey-accent-hover-light);
-  --musey-accent-soft: var(--musey-accent-soft-light);
-  --musey-teal: var(--musey-teal-light);
-  --musey-teal-soft: var(--musey-teal-soft-light);
-  --musey-amber: var(--musey-amber-light);
-  --musey-amber-soft: var(--musey-amber-soft-light);
-  --musey-danger: var(--musey-danger-light);
-  --musey-danger-soft: var(--musey-danger-soft-light);
-  --musey-scrollbar-thumb: var(--musey-scrollbar-thumb-light);
+  --tg-teal-light: #0d9488;
+  --tg-teal-soft-light: rgba(13, 148, 136, 0.12);
+  --tg-amber-light: #d97706;
+  --tg-amber-soft-light: rgba(217, 119, 6, 0.12);
+  --tg-danger-light: #e53935;
+  --tg-danger-soft-light: rgba(229, 57, 53, 0.12);
+
+  --tg-bubble-in-light: #ffffff;
+  --tg-bubble-in-text-light: #0f172a;
+  --tg-bubble-out-light: #3390ec;
+  --tg-bubble-out-text-light: #ffffff;
+  --tg-bubble-meta-in-light: #8d9398;
+  --tg-bubble-meta-out-light: rgba(255, 255, 255, 0.82);
+
+  --tg-scrollbar-thumb-light: rgba(0, 0, 0, 0.18);
+  --tg-shadow-sm-light: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --tg-shadow-menu-light: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --tg-shadow-float-light: 0 12px 32px rgba(0, 0, 0, 0.18);
+
+  /* Dark Theme Defaults */
+  --tg-bg-canvas-dark: #0e1621;
+  --tg-bg-surface-dark: #17212b;
+  --tg-bg-elevated-dark: #202b36;
+  --tg-bg-hover-dark: rgba(255, 255, 255, 0.05);
+  --tg-bg-active-dark: #2b5278;
+  --tg-bg-rail-dark: #0e1621;
+  --tg-bg-header-dark: rgba(23, 33, 43, 0.92);
+  --tg-bg-modal-dark: #17212b;
+  --tg-bg-badge-muted-dark: #3d4b59;
+
+  --tg-border-dark: rgba(255, 255, 255, 0.08);
+  --tg-border-strong-dark: rgba(255, 255, 255, 0.15);
+
+  --tg-text-primary-dark: #f5f7fa;
+  --tg-text-secondary-dark: #8ea1b4;
+  --tg-text-muted-dark: #6c7f93;
+
+  --tg-accent-dark: #3390ec;
+  --tg-accent-hover-dark: #4aa0f4;
+  --tg-accent-soft-dark: rgba(51, 144, 236, 0.18);
+
+  --tg-teal-dark: #2dd4bf;
+  --tg-teal-soft-dark: rgba(45, 212, 191, 0.14);
+  --tg-amber-dark: #fbbf24;
+  --tg-amber-soft-dark: rgba(251, 191, 36, 0.14);
+  --tg-danger-dark: #f87171;
+  --tg-danger-soft-dark: rgba(248, 113, 113, 0.14);
+
+  --tg-bubble-in-dark: #182533;
+  --tg-bubble-in-text-dark: #f5f7fa;
+  --tg-bubble-out-dark: #2b5278;
+  --tg-bubble-out-text-dark: #ffffff;
+  --tg-bubble-meta-in-dark: #6c7f93;
+  --tg-bubble-meta-out-dark: rgba(255, 255, 255, 0.72);
+
+  --tg-scrollbar-thumb-dark: rgba(255, 255, 255, 0.18);
+  --tg-shadow-sm-dark: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --tg-shadow-menu-dark: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --tg-shadow-float-dark: 0 16px 40px rgba(0, 0, 0, 0.55);
+
+  /* Active Resolved Tokens (Default: Light) */
+  --tg-bg-canvas: var(--tg-bg-canvas-light);
+  --tg-bg-surface: var(--tg-bg-surface-light);
+  --tg-bg-elevated: var(--tg-bg-elevated-light);
+  --tg-bg-hover: var(--tg-bg-hover-light);
+  --tg-bg-active: var(--tg-bg-active-light);
+  --tg-bg-rail: var(--tg-bg-rail-light);
+  --tg-bg-header: var(--tg-bg-header-light);
+  --tg-bg-modal: var(--tg-bg-modal-light);
+  --tg-bg-badge-muted: var(--tg-bg-badge-muted-light);
+  --tg-border: var(--tg-border-light);
+  --tg-border-strong: var(--tg-border-strong-light);
+  --tg-text-primary: var(--tg-text-primary-light);
+  --tg-text-secondary: var(--tg-text-secondary-light);
+  --tg-text-muted: var(--tg-text-muted-light);
+  --tg-accent: var(--tg-accent-light);
+  --tg-accent-hover: var(--tg-accent-hover-light);
+  --tg-accent-soft: var(--tg-accent-soft-light);
+  --tg-teal: var(--tg-teal-light);
+  --tg-teal-soft: var(--tg-teal-soft-light);
+  --tg-amber: var(--tg-amber-light);
+  --tg-amber-soft: var(--tg-amber-soft-light);
+  --tg-danger: var(--tg-danger-light);
+  --tg-danger-soft: var(--tg-danger-soft-light);
+  --tg-bubble-in: var(--tg-bubble-in-light);
+  --tg-bubble-in-text: var(--tg-bubble-in-text-light);
+  --tg-bubble-out: var(--tg-bubble-out-light);
+  --tg-bubble-out-text: var(--tg-bubble-out-text-light);
+  --tg-bubble-meta-in: var(--tg-bubble-meta-in-light);
+  --tg-bubble-meta-out: var(--tg-bubble-meta-out-light);
+  --tg-scrollbar-thumb: var(--tg-scrollbar-thumb-light);
+  --tg-shadow-sm: var(--tg-shadow-sm-light);
+  --tg-shadow-menu: var(--tg-shadow-menu-light);
+  --tg-shadow-float: var(--tg-shadow-float-light);
 
   @media (prefers-color-scheme: dark) {
-    --musey-bg-canvas: var(--musey-bg-canvas-dark);
-    --musey-bg-rail: var(--musey-bg-rail-dark);
-    --musey-bg-surface: var(--musey-bg-surface-dark);
-    --musey-bg-elevated: var(--musey-bg-elevated-dark);
-    --musey-bg-hover: var(--musey-bg-hover-dark);
-    --musey-bg-active: var(--musey-bg-active-dark);
-    --musey-border: var(--musey-border-dark);
-    --musey-border-strong: var(--musey-border-strong-dark);
-    --musey-text-primary: var(--musey-text-primary-dark);
-    --musey-text-secondary: var(--musey-text-secondary-dark);
-    --musey-text-muted: var(--musey-text-muted-dark);
-    --musey-accent: var(--musey-accent-dark);
-    --musey-accent-hover: var(--musey-accent-hover-dark);
-    --musey-accent-soft: var(--musey-accent-soft-dark);
-    --musey-teal: var(--musey-teal-dark);
-    --musey-teal-soft: var(--musey-teal-soft-dark);
-    --musey-amber: var(--musey-amber-dark);
-    --musey-amber-soft: var(--musey-amber-soft-dark);
-    --musey-danger: var(--musey-danger-dark);
-    --musey-danger-soft: var(--musey-danger-soft-dark);
-    --musey-scrollbar-thumb: var(--musey-scrollbar-thumb-dark);
+    --tg-bg-canvas: var(--tg-bg-canvas-dark);
+    --tg-bg-surface: var(--tg-bg-surface-dark);
+    --tg-bg-elevated: var(--tg-bg-elevated-dark);
+    --tg-bg-hover: var(--tg-bg-hover-dark);
+    --tg-bg-active: var(--tg-bg-active-dark);
+    --tg-bg-rail: var(--tg-bg-rail-dark);
+    --tg-bg-header: var(--tg-bg-header-dark);
+    --tg-bg-modal: var(--tg-bg-modal-dark);
+    --tg-bg-badge-muted: var(--tg-bg-badge-muted-dark);
+    --tg-border: var(--tg-border-dark);
+    --tg-border-strong: var(--tg-border-strong-dark);
+    --tg-text-primary: var(--tg-text-primary-dark);
+    --tg-text-secondary: var(--tg-text-secondary-dark);
+    --tg-text-muted: var(--tg-text-muted-dark);
+    --tg-accent: var(--tg-accent-dark);
+    --tg-accent-hover: var(--tg-accent-hover-dark);
+    --tg-accent-soft: var(--tg-accent-soft-dark);
+    --tg-teal: var(--tg-teal-dark);
+    --tg-teal-soft: var(--tg-teal-soft-dark);
+    --tg-amber: var(--tg-amber-dark);
+    --tg-amber-soft: var(--tg-amber-soft-dark);
+    --tg-danger: var(--tg-danger-dark);
+    --tg-danger-soft: var(--tg-danger-soft-dark);
+    --tg-bubble-in: var(--tg-bubble-in-dark);
+    --tg-bubble-in-text: var(--tg-bubble-in-text-dark);
+    --tg-bubble-out: var(--tg-bubble-out-dark);
+    --tg-bubble-out-text: var(--tg-bubble-out-text-dark);
+    --tg-bubble-meta-in: var(--tg-bubble-meta-in-dark);
+    --tg-bubble-meta-out: var(--tg-bubble-meta-out-dark);
+    --tg-scrollbar-thumb: var(--tg-scrollbar-thumb-dark);
+    --tg-shadow-sm: var(--tg-shadow-sm-dark);
+    --tg-shadow-menu: var(--tg-shadow-menu-dark);
+    --tg-shadow-float: var(--tg-shadow-float-dark);
   }
 
   @supports (color: light-dark(white, black)) {
-    --musey-bg-canvas: light-dark(var(--musey-bg-canvas-light), var(--musey-bg-canvas-dark));
-    --musey-bg-rail: light-dark(var(--musey-bg-rail-light), var(--musey-bg-rail-dark));
-    --musey-bg-surface: light-dark(var(--musey-bg-surface-light), var(--musey-bg-surface-dark));
-    --musey-bg-elevated: light-dark(var(--musey-bg-elevated-light), var(--musey-bg-elevated-dark));
-    --musey-bg-hover: light-dark(var(--musey-bg-hover-light), var(--musey-bg-hover-dark));
-    --musey-bg-active: light-dark(var(--musey-bg-active-light), var(--musey-bg-active-dark));
-    --musey-border: light-dark(var(--musey-border-light), var(--musey-border-dark));
-    --musey-border-strong: light-dark(var(--musey-border-strong-light), var(--musey-border-strong-dark));
-    --musey-text-primary: light-dark(var(--musey-text-primary-light), var(--musey-text-primary-dark));
-    --musey-text-secondary: light-dark(var(--musey-text-secondary-light), var(--musey-text-secondary-dark));
-    --musey-text-muted: light-dark(var(--musey-text-muted-light), var(--musey-text-muted-dark));
-    --musey-accent: light-dark(var(--musey-accent-light), var(--musey-accent-dark));
-    --musey-accent-hover: light-dark(var(--musey-accent-hover-light), var(--musey-accent-hover-dark));
-    --musey-accent-soft: light-dark(var(--musey-accent-soft-light), var(--musey-accent-soft-dark));
-    --musey-teal: light-dark(var(--musey-teal-light), var(--musey-teal-dark));
-    --musey-teal-soft: light-dark(var(--musey-teal-soft-light), var(--musey-teal-soft-dark));
-    --musey-amber: light-dark(var(--musey-amber-light), var(--musey-amber-dark));
-    --musey-amber-soft: light-dark(var(--musey-amber-soft-light), var(--musey-amber-soft-dark));
-    --musey-danger: light-dark(var(--musey-danger-light), var(--musey-danger-dark));
-    --musey-danger-soft: light-dark(var(--musey-danger-soft-light), var(--musey-danger-soft-dark));
-    --musey-scrollbar-thumb: light-dark(var(--musey-scrollbar-thumb-light), var(--musey-scrollbar-thumb-dark));
+    --tg-bg-canvas: light-dark(var(--tg-bg-canvas-light), var(--tg-bg-canvas-dark));
+    --tg-bg-surface: light-dark(var(--tg-bg-surface-light), var(--tg-bg-surface-dark));
+    --tg-bg-elevated: light-dark(var(--tg-bg-elevated-light), var(--tg-bg-elevated-dark));
+    --tg-bg-hover: light-dark(var(--tg-bg-hover-light), var(--tg-bg-hover-dark));
+    --tg-bg-active: light-dark(var(--tg-bg-active-light), var(--tg-bg-active-dark));
+    --tg-bg-rail: light-dark(var(--tg-bg-rail-light), var(--tg-bg-rail-dark));
+    --tg-bg-header: light-dark(var(--tg-bg-header-light), var(--tg-bg-header-dark));
+    --tg-bg-modal: light-dark(var(--tg-bg-modal-light), var(--tg-bg-modal-dark));
+    --tg-bg-badge-muted: light-dark(var(--tg-bg-badge-muted-light), var(--tg-bg-badge-muted-dark));
+    --tg-border: light-dark(var(--tg-border-light), var(--tg-border-dark));
+    --tg-border-strong: light-dark(var(--tg-border-strong-light), var(--tg-border-strong-dark));
+    --tg-text-primary: light-dark(var(--tg-text-primary-light), var(--tg-text-primary-dark));
+    --tg-text-secondary: light-dark(var(--tg-text-secondary-light), var(--tg-text-secondary-dark));
+    --tg-text-muted: light-dark(var(--tg-text-muted-light), var(--tg-text-muted-dark));
+    --tg-accent: light-dark(var(--tg-accent-light), var(--tg-accent-dark));
+    --tg-accent-hover: light-dark(var(--tg-accent-hover-light), var(--tg-accent-hover-dark));
+    --tg-accent-soft: light-dark(var(--tg-accent-soft-light), var(--tg-accent-soft-dark));
+    --tg-teal: light-dark(var(--tg-teal-light), var(--tg-teal-dark));
+    --tg-teal-soft: light-dark(var(--tg-teal-soft-light), var(--tg-teal-soft-dark));
+    --tg-amber: light-dark(var(--tg-amber-light), var(--tg-amber-dark));
+    --tg-amber-soft: light-dark(var(--tg-amber-soft-light), var(--tg-amber-soft-dark));
+    --tg-danger: light-dark(var(--tg-danger-light), var(--tg-danger-dark));
+    --tg-danger-soft: light-dark(var(--tg-danger-soft-light), var(--tg-danger-soft-dark));
+    --tg-bubble-in: light-dark(var(--tg-bubble-in-light), var(--tg-bubble-in-dark));
+    --tg-bubble-in-text: light-dark(var(--tg-bubble-in-text-light), var(--tg-bubble-in-text-dark));
+    --tg-bubble-out: light-dark(var(--tg-bubble-out-light), var(--tg-bubble-out-dark));
+    --tg-bubble-out-text: light-dark(var(--tg-bubble-out-text-light), var(--tg-bubble-out-text-dark));
+    --tg-bubble-meta-in: light-dark(var(--tg-bubble-meta-in-light), var(--tg-bubble-meta-in-dark));
+    --tg-bubble-meta-out: light-dark(var(--tg-bubble-meta-out-light), var(--tg-bubble-meta-out-dark));
+    --tg-scrollbar-thumb: light-dark(var(--tg-scrollbar-thumb-light), var(--tg-scrollbar-thumb-dark));
+    --tg-shadow-sm: light-dark(var(--tg-shadow-sm-light), var(--tg-shadow-sm-dark));
+    --tg-shadow-menu: light-dark(var(--tg-shadow-menu-light), var(--tg-shadow-menu-dark));
+    --tg-shadow-float: light-dark(var(--tg-shadow-float-light), var(--tg-shadow-float-dark));
   }
+
+  /* Compatibility aliases mapping existing --musey-* variables to --tg-* tokens */
+  --musey-bg-canvas: var(--tg-bg-canvas);
+  --musey-bg-rail: var(--tg-bg-rail);
+  --musey-bg-surface: var(--tg-bg-surface);
+  --musey-bg-elevated: var(--tg-bg-elevated);
+  --musey-bg-hover: var(--tg-bg-hover);
+  --musey-bg-active: var(--tg-bg-active);
+  --musey-border: var(--tg-border);
+  --musey-border-strong: var(--tg-border-strong);
+  --musey-text-primary: var(--tg-text-primary);
+  --musey-text-secondary: var(--tg-text-secondary);
+  --musey-text-muted: var(--tg-text-muted);
+  --musey-accent: var(--tg-accent);
+  --musey-accent-hover: var(--tg-accent-hover);
+  --musey-accent-soft: var(--tg-accent-soft);
+  --musey-teal: var(--tg-teal);
+  --musey-teal-soft: var(--tg-teal-soft);
+  --musey-amber: var(--tg-amber);
+  --musey-amber-soft: var(--tg-amber-soft);
+  --musey-danger: var(--tg-danger);
+  --musey-danger-soft: var(--tg-danger-soft);
+  --musey-scrollbar-thumb: var(--tg-scrollbar-thumb);
+  --musey-glass-bg: var(--tg-bg-surface);
+  --musey-glass-strong: var(--tg-bg-modal);
+  --musey-ambient-bg: none;
 
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
@@ -131,21 +249,26 @@
     color-scheme: light;
   }
 
-  accent-color: var(--musey-accent);
-  scrollbar-color: var(--musey-scrollbar-thumb) transparent;
+  accent-color: var(--tg-accent);
+  scrollbar-color: var(--tg-scrollbar-thumb) transparent;
 }
 
 html,
 body {
   block-size: 100%;
-  background-color: var(--musey-bg-canvas);
-  color: var(--musey-text-primary);
-  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  background-color: var(--tg-bg-canvas);
+  color: var(--tg-text-primary);
+  font-family: var(--tg-font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tg-tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 :where(a:any-link, button, input, textarea, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--musey-accent);
+  outline: 2px solid var(--tg-accent);
   outline-offset: 2px;
 }
 
@@ -166,7 +289,7 @@ body {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--musey-scrollbar-thumb) transparent;
+  scrollbar-color: var(--tg-scrollbar-thumb) transparent;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -175,12 +298,12 @@ body {
   }
 
   .musey-scroll::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 6px;
+    height: 6px;
   }
 
   .musey-scroll::-webkit-scrollbar-thumb {
-    background: var(--musey-scrollbar-thumb);
+    background: var(--tg-scrollbar-thumb);
     border-radius: 999px;
   }
 
@@ -190,15 +313,35 @@ body {
 }
 
 .musey-theme-transition {
-  transition-property: background-color, border-color, color, fill, stroke;
-  transition-duration: 180ms;
-  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-property: background-color, border-color, color;
+  transition-duration: var(--tg-anim-duration);
+  transition-timing-function: var(--tg-anim-ease);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .musey-theme-transition {
-    transition: none;
-  }
+/* Flat Telegram default surfaces + optional blur for headers/modals only */
+.musey-liquid-canvas {
+  background-color: var(--tg-bg-canvas);
+  background-image: none;
+}
+
+.musey-glass,
+.tg-surface {
+  background-color: var(--tg-bg-surface);
+  box-shadow: none;
+}
+
+.tg-header-surface {
+  background-color: var(--tg-bg-header);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.musey-glass-strong,
+.tg-modal-surface {
+  background-color: var(--tg-bg-modal);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--tg-shadow-float);
 }
 
 dialog.musey-dialog[open] {
@@ -206,13 +349,13 @@ dialog.musey-dialog[open] {
   flex-direction: column;
   margin: auto;
   padding: 0;
-  border: 1px solid var(--musey-border-strong);
-  border-radius: 1rem;
-  background-color: var(--musey-bg-surface);
-  color: var(--musey-text-primary);
-  inline-size: min(92dvw, 32rem);
+  border: 1px solid var(--tg-border);
+  border-radius: var(--tg-radius-lg);
+  background-color: var(--tg-bg-modal);
+  color: var(--tg-text-primary);
+  inline-size: min(92dvw, 30rem);
   max-block-size: 88dvh;
-  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--tg-shadow-float);
 }
 
 dialog.musey-dialog:modal {
@@ -222,8 +365,7 @@ dialog.musey-dialog:modal {
 dialog.musey-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(6, 9, 16, 0.58);
-  backdrop-filter: blur(4px);
+  background-color: rgba(0, 0, 0, 0.45);
 }
 
 .musey-tab {
@@ -231,7 +373,7 @@ dialog.musey-dialog::backdrop {
 }
 
 .musey-tab[aria-selected="true"] {
-  color: var(--musey-text-primary);
+  color: var(--tg-accent);
 }
 
 .musey-tab[aria-selected="true"]::after {
@@ -239,54 +381,29 @@ dialog.musey-dialog::backdrop {
   position: absolute;
   inset-block-end: 0;
   inset-inline: 0.25rem;
-  border-block-end: 2px solid var(--musey-accent);
+  height: 2.5px;
+  border-radius: 999px;
+  background-color: var(--tg-accent);
 }
 
 .musey-input {
   font-size: max(1rem, 1em);
-  min-block-size: 3rem;
+  min-block-size: 2.75rem;
 }
 
 .musey-input:is(:user-invalid, [aria-invalid="true"]) {
-  border-color: var(--musey-danger);
+  border-color: var(--tg-danger);
 }
 
 .musey-input:user-valid {
-  border-color: var(--musey-teal);
+  border-color: var(--tg-teal);
 }
 
-/* Stage 7 — iOS 26/27 Liquid Glass & Mobile Sheet Polish */
-:root {
-  --musey-glass-bg: rgba(15, 22, 38, 0.72);
-  --musey-glass-strong: rgba(18, 26, 44, 0.88);
-  --musey-ambient-bg: radial-gradient(circle at 15% 15%, rgba(99, 102, 241, 0.2), transparent 45%), radial-gradient(circle at 85% 80%, rgba(45, 212, 191, 0.14), transparent 42%);
-}
-
-.musey-liquid-canvas {
-  background-color: var(--musey-bg-canvas);
-  background-image: var(--musey-ambient-bg);
-}
-
-.musey-glass {
-  background-color: var(--musey-glass-bg);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-
-.musey-glass-strong {
-  background-color: var(--musey-glass-strong);
-  backdrop-filter: blur(28px) saturate(190%);
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 18px 48px -16px rgba(0, 0, 0, 0.42);
-}
-
+/* GPU-only Animations (transform + opacity) */
 @keyframes musey-spring-in {
   0% {
     opacity: 0;
-    transform: translateY(10px) scale(0.96);
+    transform: translateY(8px) scale(0.97);
   }
   100% {
     opacity: 1;
@@ -297,7 +414,7 @@ dialog.musey-dialog::backdrop {
 @keyframes musey-sheet-up {
   0% {
     opacity: 0;
-    transform: translateY(32px);
+    transform: translateY(28px);
   }
   100% {
     opacity: 1;
@@ -305,20 +422,12 @@ dialog.musey-dialog::backdrop {
   }
 }
 
-.musey-spring-in {
-  animation: musey-spring-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.musey-sheet-up {
-  animation: musey-sheet-up 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 @keyframes musey-reaction-pop {
   0% {
     transform: scale(0.75);
   }
   55% {
-    transform: scale(1.22);
+    transform: scale(1.2);
   }
   100% {
     transform: scale(1);
@@ -328,7 +437,39 @@ dialog.musey-dialog::backdrop {
 @keyframes musey-msg-in {
   0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tg-ripple-expand {
+  0% {
+    opacity: 0.32;
+    transform: scale(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+@keyframes tg-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes tg-toast-in {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
   }
   100% {
     opacity: 1;
@@ -336,12 +477,97 @@ dialog.musey-dialog::backdrop {
   }
 }
 
+.musey-spring-in {
+  animation: musey-spring-in var(--tg-anim-duration) var(--tg-anim-ease) both;
+}
+
+.musey-sheet-up {
+  animation: musey-sheet-up 240ms var(--tg-anim-ease) both;
+}
+
 .musey-reaction-pop {
-  animation: musey-reaction-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: musey-reaction-pop 280ms var(--tg-anim-ease) both;
 }
 
 .musey-msg-in {
-  animation: musey-msg-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: musey-msg-in var(--tg-anim-duration) var(--tg-anim-ease) both;
+}
+
+@keyframes musey-msg-send {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes musey-msg-recv {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) translateX(-6px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) translateX(0) scale(1);
+  }
+}
+
+@keyframes tg-typing-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.musey-msg-send {
+  animation: musey-msg-send 190ms var(--tg-anim-ease) both;
+}
+
+.musey-msg-recv {
+  animation: musey-msg-recv 210ms var(--tg-anim-ease) both;
+}
+
+.tg-typing-dots > span {
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: tg-typing-dot 1.15s ease-in-out infinite;
+}
+
+.tg-typing-dots > span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.tg-typing-dots > span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.tg-ripple-wave {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  background-color: currentColor;
+  animation: tg-ripple-expand 420ms var(--tg-anim-ease) forwards;
+}
+
+.tg-skeleton {
+  background-color: var(--tg-bg-elevated);
+  animation: tg-skeleton-pulse 1.3s ease-in-out infinite;
+}
+
+.tg-toast-in {
+  animation: tg-toast-in 200ms var(--tg-anim-ease) both;
 }
 
 .musey-no-callout {
@@ -351,12 +577,12 @@ dialog.musey-dialog::backdrop {
 }
 
 .musey-tail-own {
-  border-bottom-right-radius: 5px !important;
+  border-bottom-right-radius: var(--tg-radius-tail) !important;
   position: relative;
 }
 
 .musey-tail-peer {
-  border-bottom-left-radius: 5px !important;
+  border-bottom-left-radius: var(--tg-radius-tail) !important;
   position: relative;
 }
 
@@ -369,10 +595,10 @@ dialog.musey-dialog::backdrop {
     max-block-size: 88dvh;
     border-end-start-radius: 0;
     border-end-end-radius: 0;
-    border-start-start-radius: 1.5rem;
-    border-start-end-radius: 1.5rem;
+    border-start-start-radius: var(--tg-radius-lg);
+    border-start-end-radius: var(--tg-radius-lg);
     padding-bottom: env(safe-area-inset-bottom, 0px);
-    animation: musey-sheet-up 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: musey-sheet-up 240ms var(--tg-anim-ease) both;
   }
 }
 
@@ -385,11 +611,25 @@ dialog.musey-dialog::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+
+  .musey-theme-transition,
   .musey-spring-in,
   .musey-sheet-up,
   .musey-reaction-pop,
   .musey-msg-in,
+  .musey-msg-send,
+  .musey-msg-recv,
+  .tg-typing-dots > span,
+  .tg-ripple-wave,
+  .tg-skeleton,
+  .tg-toast-in,
   dialog.musey-dialog[open] {
     animation: none !important;
+    transition: none !important;
   }
 }

@@ -16,13 +16,18 @@ export interface ThemePresetDefinition {
   colorScheme: 'dark' | 'light';
   defaultAccent: string;
   canvasBg: string;
-  glassBg: string;
-  glassStrongBg: string;
   surfaceBg: string;
   elevatedBg: string;
   hoverBg: string;
   activeBg: string;
   railBg: string;
+  headerBg: string;
+  modalBg: string;
+  badgeMutedBg: string;
+  bubbleInBg: string;
+  bubbleInText: string;
+  bubbleOutBg: string;
+  bubbleOutText: string;
   textPrimary: string;
   textSecondary: string;
   textMuted: string;
@@ -31,112 +36,133 @@ export interface ThemePresetDefinition {
   ambientGradient: string;
 }
 
+// All 5 saved presets retained and re-mapped onto flat Telegram design tokens
 export const THEME_PRESETS: Record<ThemePreset, ThemePresetDefinition> = {
-  'liquid-dark': {
-    id: 'liquid-dark',
-    colorScheme: 'dark',
-    defaultAccent: '#6882ff',
-    canvasBg: '#070b14',
-    glassBg: 'rgba(15, 22, 38, 0.72)',
-    glassStrongBg: 'rgba(18, 26, 44, 0.86)',
-    surfaceBg: 'rgba(17, 23, 38, 0.82)',
-    elevatedBg: 'rgba(25, 34, 56, 0.76)',
-    hoverBg: 'rgba(38, 52, 84, 0.56)',
-    activeBg: 'rgba(66, 92, 168, 0.34)',
-    railBg: 'rgba(11, 16, 28, 0.78)',
-    textPrimary: '#f1f5f9',
-    textSecondary: '#a3b3cc',
-    textMuted: '#7d8fa8',
-    border: 'rgba(255, 255, 255, 0.11)',
-    borderStrong: 'rgba(255, 255, 255, 0.2)',
-    ambientGradient:
-      'radial-gradient(circle at 15% 15%, rgba(99, 102, 241, 0.22), transparent 45%), radial-gradient(circle at 85% 80%, rgba(45, 212, 191, 0.15), transparent 42%)',
-  },
-  'crystal-light': {
-    id: 'crystal-light',
-    colorScheme: 'light',
-    defaultAccent: '#3b57f6',
-    canvasBg: '#eef3fb',
-    glassBg: 'rgba(255, 255, 255, 0.72)',
-    glassStrongBg: 'rgba(255, 255, 255, 0.88)',
-    surfaceBg: 'rgba(255, 255, 255, 0.84)',
-    elevatedBg: 'rgba(244, 247, 254, 0.86)',
-    hoverBg: 'rgba(226, 234, 251, 0.72)',
-    activeBg: 'rgba(59, 87, 246, 0.14)',
-    railBg: 'rgba(241, 245, 253, 0.82)',
-    textPrimary: '#0f172a',
-    textSecondary: '#475569',
-    textMuted: '#64748b',
-    border: 'rgba(15, 23, 42, 0.09)',
-    borderStrong: 'rgba(15, 23, 42, 0.16)',
-    ambientGradient:
-      'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.18), transparent 45%), radial-gradient(circle at 82% 88%, rgba(20, 184, 166, 0.14), transparent 45%)',
-  },
   'midnight-telegram': {
     id: 'midnight-telegram',
     colorScheme: 'dark',
     defaultAccent: '#3390ec',
     canvasBg: '#0e1621',
-    glassBg: 'rgba(23, 33, 43, 0.78)',
-    glassStrongBg: 'rgba(24, 37, 51, 0.9)',
-    surfaceBg: 'rgba(23, 33, 43, 0.88)',
-    elevatedBg: 'rgba(32, 46, 62, 0.82)',
-    hoverBg: 'rgba(43, 62, 82, 0.6)',
-    activeBg: 'rgba(51, 144, 236, 0.25)',
-    railBg: 'rgba(14, 22, 33, 0.88)',
+    surfaceBg: '#17212b',
+    elevatedBg: '#202b36',
+    hoverBg: 'rgba(255, 255, 255, 0.05)',
+    activeBg: '#2b5278',
+    railBg: '#0e1621',
+    headerBg: 'rgba(23, 33, 43, 0.92)',
+    modalBg: '#17212b',
+    badgeMutedBg: '#3d4b59',
+    bubbleInBg: '#182533',
+    bubbleInText: '#f5f7fa',
+    bubbleOutBg: '#2b5278',
+    bubbleOutText: '#ffffff',
     textPrimary: '#f5f7fa',
     textSecondary: '#8ea1b4',
-    textMuted: '#6c8094',
-    border: 'rgba(255, 255, 255, 0.09)',
-    borderStrong: 'rgba(255, 255, 255, 0.18)',
-    ambientGradient:
-      'radial-gradient(circle at 20% 20%, rgba(51, 144, 236, 0.2), transparent 48%), radial-gradient(circle at 80% 75%, rgba(56, 189, 248, 0.12), transparent 45%)',
+    textMuted: '#6c7f93',
+    border: 'rgba(255, 255, 255, 0.08)',
+    borderStrong: 'rgba(255, 255, 255, 0.15)',
+    ambientGradient: 'none',
+  },
+  'crystal-light': {
+    id: 'crystal-light',
+    colorScheme: 'light',
+    defaultAccent: '#3390ec',
+    canvasBg: '#e7ebf0',
+    surfaceBg: '#ffffff',
+    elevatedBg: '#f4f4f5',
+    hoverBg: 'rgba(0, 0, 0, 0.045)',
+    activeBg: 'rgba(51, 144, 236, 0.14)',
+    railBg: '#f7f7f8',
+    headerBg: 'rgba(255, 255, 255, 0.92)',
+    modalBg: '#ffffff',
+    badgeMutedBg: '#c4c9cc',
+    bubbleInBg: '#ffffff',
+    bubbleInText: '#0f172a',
+    bubbleOutBg: '#3390ec',
+    bubbleOutText: '#ffffff',
+    textPrimary: '#0f172a',
+    textSecondary: '#707579',
+    textMuted: '#8d9398',
+    border: 'rgba(0, 0, 0, 0.08)',
+    borderStrong: 'rgba(0, 0, 0, 0.15)',
+    ambientGradient: 'none',
+  },
+  'liquid-dark': {
+    id: 'liquid-dark',
+    colorScheme: 'dark',
+    defaultAccent: '#5288c1',
+    canvasBg: '#0f1117',
+    surfaceBg: '#181b24',
+    elevatedBg: '#222633',
+    hoverBg: 'rgba(255, 255, 255, 0.055)',
+    activeBg: 'rgba(82, 136, 193, 0.24)',
+    railBg: '#12151d',
+    headerBg: 'rgba(24, 27, 36, 0.92)',
+    modalBg: '#181b24',
+    badgeMutedBg: '#3b4254',
+    bubbleInBg: '#1f2330',
+    bubbleInText: '#f1f5f9',
+    bubbleOutBg: '#3e6396',
+    bubbleOutText: '#ffffff',
+    textPrimary: '#f1f5f9',
+    textSecondary: '#9aa4b8',
+    textMuted: '#737f96',
+    border: 'rgba(255, 255, 255, 0.08)',
+    borderStrong: 'rgba(255, 255, 255, 0.16)',
+    ambientGradient: 'none',
   },
   'emerald-glass': {
     id: 'emerald-glass',
     colorScheme: 'dark',
     defaultAccent: '#10b981',
-    canvasBg: '#061311',
-    glassBg: 'rgba(10, 30, 27, 0.74)',
-    glassStrongBg: 'rgba(12, 36, 32, 0.88)',
-    surfaceBg: 'rgba(11, 31, 28, 0.82)',
-    elevatedBg: 'rgba(18, 46, 41, 0.78)',
-    hoverBg: 'rgba(26, 66, 58, 0.56)',
-    activeBg: 'rgba(16, 185, 129, 0.24)',
-    railBg: 'rgba(7, 21, 19, 0.82)',
+    canvasBg: '#091412',
+    surfaceBg: '#10201d',
+    elevatedBg: '#172b27',
+    hoverBg: 'rgba(255, 255, 255, 0.05)',
+    activeBg: 'rgba(16, 185, 129, 0.22)',
+    railBg: '#0b1815',
+    headerBg: 'rgba(16, 32, 29, 0.92)',
+    modalBg: '#10201d',
+    badgeMutedBg: '#2f4b45',
+    bubbleInBg: '#152925',
+    bubbleInText: '#ecfdf5',
+    bubbleOutBg: '#0f6a52',
+    bubbleOutText: '#ffffff',
     textPrimary: '#ecfdf5',
-    textSecondary: '#a7d7c8',
-    textMuted: '#72a898',
-    border: 'rgba(167, 243, 208, 0.12)',
-    borderStrong: 'rgba(167, 243, 208, 0.22)',
-    ambientGradient:
-      'radial-gradient(circle at 12% 18%, rgba(16, 185, 129, 0.24), transparent 45%), radial-gradient(circle at 86% 80%, rgba(6, 182, 212, 0.16), transparent 44%)',
+    textSecondary: '#9ac4b7',
+    textMuted: '#6f9c8e',
+    border: 'rgba(167, 243, 208, 0.09)',
+    borderStrong: 'rgba(167, 243, 208, 0.18)',
+    ambientGradient: 'none',
   },
   'sunset-accent': {
     id: 'sunset-accent',
     colorScheme: 'dark',
     defaultAccent: '#f97316',
-    canvasBg: '#140c14',
-    glassBg: 'rgba(32, 18, 30, 0.74)',
-    glassStrongBg: 'rgba(38, 22, 36, 0.88)',
-    surfaceBg: 'rgba(32, 18, 30, 0.82)',
-    elevatedBg: 'rgba(48, 28, 44, 0.78)',
-    hoverBg: 'rgba(70, 40, 62, 0.56)',
+    canvasBg: '#140f15',
+    surfaceBg: '#1d161f',
+    elevatedBg: '#281f2b',
+    hoverBg: 'rgba(255, 255, 255, 0.055)',
     activeBg: 'rgba(249, 115, 22, 0.24)',
-    railBg: 'rgba(22, 12, 21, 0.82)',
+    railBg: '#161018',
+    headerBg: 'rgba(29, 22, 31, 0.92)',
+    modalBg: '#1d161f',
+    badgeMutedBg: '#4c3a4f',
+    bubbleInBg: '#251c28',
+    bubbleInText: '#fff7ed',
+    bubbleOutBg: '#a64d24',
+    bubbleOutText: '#ffffff',
     textPrimary: '#fff7ed',
-    textSecondary: '#e4bccb',
-    textMuted: '#b18799',
-    border: 'rgba(255, 228, 230, 0.12)',
-    borderStrong: 'rgba(255, 228, 230, 0.22)',
-    ambientGradient:
-      'radial-gradient(circle at 18% 14%, rgba(249, 115, 22, 0.24), transparent 46%), radial-gradient(circle at 84% 82%, rgba(236, 72, 153, 0.18), transparent 46%)',
+    textSecondary: '#cbb3c2',
+    textMuted: '#998290',
+    border: 'rgba(255, 228, 230, 0.09)',
+    borderStrong: 'rgba(255, 228, 230, 0.18)',
+    ambientGradient: 'none',
   },
 };
 
 export const ACCENT_SWATCHES = [
-  '#6882ff',
   '#3390ec',
+  '#5288c1',
   '#10b981',
   '#f97316',
   '#ec4899',
@@ -152,39 +178,39 @@ export const WALLPAPER_GRADIENTS: Array<{
   {
     id: 'aurora',
     labelKey: 'aurora',
-    css: 'linear-gradient(135deg, rgba(99,102,241,0.28) 0%, rgba(16,185,129,0.2) 50%, rgba(56,189,248,0.24) 100%)',
+    css: 'linear-gradient(135deg, rgba(51,144,236,0.16) 0%, rgba(16,185,129,0.14) 50%, rgba(56,189,248,0.18) 100%)',
   },
   {
     id: 'ocean',
     labelKey: 'ocean',
-    css: 'linear-gradient(145deg, rgba(14,165,233,0.28) 0%, rgba(30,58,138,0.34) 100%)',
+    css: 'linear-gradient(145deg, rgba(14,165,233,0.2) 0%, rgba(30,58,138,0.26) 100%)',
   },
   {
     id: 'velvet',
     labelKey: 'velvet',
-    css: 'linear-gradient(135deg, rgba(139,92,246,0.3) 0%, rgba(236,72,153,0.22) 100%)',
+    css: 'linear-gradient(135deg, rgba(139,92,246,0.22) 0%, rgba(236,72,153,0.16) 100%)',
   },
   {
     id: 'mint',
     labelKey: 'mint',
-    css: 'linear-gradient(135deg, rgba(16,185,129,0.26) 0%, rgba(20,184,166,0.18) 100%)',
+    css: 'linear-gradient(135deg, rgba(16,185,129,0.2) 0%, rgba(20,184,166,0.14) 100%)',
   },
   {
     id: 'sunset',
     labelKey: 'sunset',
-    css: 'linear-gradient(135deg, rgba(249,115,22,0.28) 0%, rgba(236,72,153,0.24) 100%)',
+    css: 'linear-gradient(135deg, rgba(249,115,22,0.22) 0%, rgba(236,72,153,0.18) 100%)',
   },
   {
     id: 'monochrome',
     labelKey: 'monochrome',
-    css: 'linear-gradient(160deg, rgba(148,163,184,0.16) 0%, rgba(51,65,85,0.22) 100%)',
+    css: 'linear-gradient(160deg, rgba(148,163,184,0.12) 0%, rgba(51,65,85,0.16) 100%)',
   },
 ];
 
 export const PROFILE_BANNER_COLORS: Array<{ id: string; css: string }> = [
   {
     id: 'indigo-glass',
-    css: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #06b6d4 100%)',
+    css: 'linear-gradient(135deg, #2b7fd4 0%, #3390ec 55%, #0ea5e9 100%)',
   },
   {
     id: 'ocean-blue',
@@ -209,16 +235,16 @@ export const PROFILE_BANNER_COLORS: Array<{ id: string; css: string }> = [
 ];
 
 export const DEFAULT_APPEARANCE: AppearanceSettingsDto = {
-  themePreset: 'liquid-dark',
-  accentColor: '#6882ff',
-  bubbleStyle: 'glass',
+  themePreset: 'midnight-telegram',
+  accentColor: '#3390ec',
+  bubbleStyle: 'classic',
   chatWallpaper: {
-    type: 'gradient',
+    type: 'default',
     gradientId: 'aurora',
     patternId: 'doodles',
-    patternOpacity: 0.16,
+    patternOpacity: 0.14,
     blurPx: 0,
-    solidColor: '#0d1322',
+    solidColor: '#0e1621',
     customImageUrl: null,
   },
 };
@@ -227,7 +253,7 @@ export const DEFAULT_PROFILE_THEME: ProfileThemeSettings = {
   bannerColor: 'indigo-glass',
   pattern: 'sparkles',
   patternEmoji: '✨',
-  cardStyle: 'glass',
+  cardStyle: 'solid',
 };
 
 export function getProfileBannerCss(bannerId?: string | null): string {
@@ -245,14 +271,14 @@ export function getPatternDataUri(
 
   let svg = '';
   if (pattern === 'doodles' || pattern === 'sparkles') {
-    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 140 140"><g fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.4" stroke-linecap="round"><circle cx="24" cy="26" r="7"/><path d="M96 18l4 10 10 4-10 4-4 10-4-10-10-4 10-4z"/><path d="M22 98c8-10 22-10 30 0"/><path d="M92 96h20v14H92z" rx="4"/><circle cx="68" cy="64" r="3" fill="rgba(255,255,255,0.35)"/></g></svg>`;
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 140 140"><g fill="none" stroke="rgba(140,160,185,0.35)" stroke-width="1.3" stroke-linecap="round"><circle cx="24" cy="26" r="7"/><path d="M96 18l4 10 10 4-10 4-4 10-4-10-10-4 10-4z"/><path d="M22 98c8-10 22-10 30 0"/><rect x="92" y="96" width="20" height="14" rx="4"/><circle cx="68" cy="64" r="3" fill="rgba(140,160,185,0.28)"/></g></svg>`;
   } else if (pattern === 'geometric' || pattern === 'geometry') {
-    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><g fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1.2"><polygon points="60,10 105,35 105,85 60,110 15,85 15,35"/><circle cx="60" cy="60" r="18"/></g></svg>`;
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><g fill="none" stroke="rgba(140,160,185,0.3)" stroke-width="1.2"><polygon points="60,10 105,35 105,85 60,110 15,85 15,35"/><circle cx="60" cy="60" r="18"/></g></svg>`;
   } else if (pattern === 'waves') {
-    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="140" height="80" viewBox="0 0 140 80"><path d="M0 40 Q 35 12, 70 40 T 140 40" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="1.6"/><path d="M0 68 Q 35 40, 70 68 T 140 68" fill="none" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/></svg>`;
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="140" height="80" viewBox="0 0 140 80"><path d="M0 40 Q 35 12, 70 40 T 140 40" fill="none" stroke="rgba(140,160,185,0.34)" stroke-width="1.5"/><path d="M0 68 Q 35 40, 70 68 T 140 68" fill="none" stroke="rgba(140,160,185,0.2)" stroke-width="1.3"/></svg>`;
   } else if (pattern === 'stars' || pattern === 'hearts' || pattern === 'music') {
     const safeChar = (emoji || '✦').slice(0, 4);
-    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><text x="20" y="38" font-size="18" opacity="0.55">${safeChar}</text><text x="76" y="92" font-size="16" opacity="0.45">${safeChar}</text></svg>`;
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><text x="20" y="38" font-size="18" opacity="0.45">${safeChar}</text><text x="76" y="92" font-size="16" opacity="0.35">${safeChar}</text></svg>`;
   }
 
   if (!svg) return null;
@@ -261,12 +287,12 @@ export function getPatternDataUri(
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(104, 130, 255, ${alpha})`;
+  if (clean.length !== 6) return `rgba(51, 144, 236, ${alpha})`;
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
   if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
-    return `rgba(104, 130, 255, ${alpha})`;
+    return `rgba(51, 144, 236, ${alpha})`;
   }
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
@@ -296,7 +322,7 @@ export function applyAppearanceToDocument(
 ): void {
   if (typeof document === 'undefined') return;
   const preset =
-    THEME_PRESETS[settings.themePreset] ?? THEME_PRESETS['liquid-dark'];
+    THEME_PRESETS[settings.themePreset] ?? THEME_PRESETS['midnight-telegram'];
   const root = document.documentElement;
   const accent = /^#[0-9A-Fa-f]{6}$/.test(settings.accentColor)
     ? settings.accentColor
@@ -305,9 +331,34 @@ export function applyAppearanceToDocument(
   root.dataset.themePreset = preset.id;
   root.dataset.bubbleStyle = settings.bubbleStyle;
 
+  // Canonical --tg-* design tokens (Stage 4 overrides simply swap these variables)
+  root.style.setProperty('--tg-bg-canvas', preset.canvasBg);
+  root.style.setProperty('--tg-bg-surface', preset.surfaceBg);
+  root.style.setProperty('--tg-bg-elevated', preset.elevatedBg);
+  root.style.setProperty('--tg-bg-hover', preset.hoverBg);
+  root.style.setProperty('--tg-bg-active', preset.activeBg);
+  root.style.setProperty('--tg-bg-rail', preset.railBg);
+  root.style.setProperty('--tg-bg-header', preset.headerBg);
+  root.style.setProperty('--tg-bg-modal', preset.modalBg);
+  root.style.setProperty('--tg-bg-badge-muted', preset.badgeMutedBg);
+  root.style.setProperty('--tg-bubble-in', preset.bubbleInBg);
+  root.style.setProperty('--tg-bubble-in-text', preset.bubbleInText);
+  root.style.setProperty('--tg-bubble-out', preset.bubbleOutBg);
+  root.style.setProperty('--tg-bubble-out-text', preset.bubbleOutText);
+  root.style.setProperty('--tg-text-primary', preset.textPrimary);
+  root.style.setProperty('--tg-text-secondary', preset.textSecondary);
+  root.style.setProperty('--tg-text-muted', preset.textMuted);
+  root.style.setProperty('--tg-border', preset.border);
+  root.style.setProperty('--tg-border-strong', preset.borderStrong);
+
+  root.style.setProperty('--tg-accent', accent);
+  root.style.setProperty('--tg-accent-hover', accent);
+  root.style.setProperty('--tg-accent-soft', hexToRgba(accent, 0.14));
+
+  // Backwards-compatible aliases
   root.style.setProperty('--musey-bg-canvas', preset.canvasBg);
-  root.style.setProperty('--musey-glass-bg', preset.glassBg);
-  root.style.setProperty('--musey-glass-strong', preset.glassStrongBg);
+  root.style.setProperty('--musey-glass-bg', preset.surfaceBg);
+  root.style.setProperty('--musey-glass-strong', preset.modalBg);
   root.style.setProperty('--musey-bg-surface', preset.surfaceBg);
   root.style.setProperty('--musey-bg-elevated', preset.elevatedBg);
   root.style.setProperty('--musey-bg-hover', preset.hoverBg);
@@ -318,11 +369,10 @@ export function applyAppearanceToDocument(
   root.style.setProperty('--musey-text-muted', preset.textMuted);
   root.style.setProperty('--musey-border', preset.border);
   root.style.setProperty('--musey-border-strong', preset.borderStrong);
-  root.style.setProperty('--musey-ambient-bg', preset.ambientGradient);
-
+  root.style.setProperty('--musey-ambient-bg', 'none');
   root.style.setProperty('--musey-accent', accent);
   root.style.setProperty('--musey-accent-hover', accent);
-  root.style.setProperty('--musey-accent-soft', hexToRgba(accent, 0.16));
+  root.style.setProperty('--musey-accent-soft', hexToRgba(accent, 0.14));
 
   applyColorSchemePreference(preset.colorScheme);
 

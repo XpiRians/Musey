@@ -184,6 +184,25 @@ export interface TranslationDictionary {
     videoPreview: string;
     voicePreview: string;
     filePreview: string;
+    archiveTitle: string;
+    archiveChatsAction: string;
+    unarchiveChatsAction: string;
+    deleteChatAction: string;
+    deleteChatConfirmTitle: string;
+    deleteChatConfirmDesc: string;
+    leaveCommunityConfirmDesc: string;
+    foldersManageBtn: string;
+    foldersModalTitle: string;
+    foldersModalSubtitle: string;
+    newFolderBtn: string;
+    folderNamePlaceholder: string;
+    folderRenameAction: string;
+    folderDeleteAction: string;
+    folderChatsCount: string;
+    folderEmptyDesc: string;
+    movePinUp: string;
+    movePinDown: string;
+    resizeSidebarAria: string;
   };
   chat: {
     backToConversations: string;
@@ -302,6 +321,17 @@ export interface TranslationDictionary {
     closePlayerAria: string;
     moreReactionsAria: string;
     tapToUnmute: string;
+    todayLabel: string;
+    yesterdayLabel: string;
+    lastSeenRecently: string;
+    lastSeenMinutesAgo: string;
+    lastSeenTodayAt: string;
+    lastSeenYesterdayAt: string;
+    lastSeenOnDate: string;
+    deleteSelectedConfirm: string;
+    deleteSelectedPartialNotice: string;
+    copySelectedAction: string;
+    copiedMultipleNotice: string;
   };
   contacts: {
     title: string;

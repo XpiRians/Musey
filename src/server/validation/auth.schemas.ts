@@ -350,10 +350,16 @@ export const updateConversationMemberStateSchema = z
   .object({
     isMuted: z.boolean().optional(),
     isPinned: z.boolean().optional(),
+    isArchived: z.boolean().optional(),
+    pinnedOrder: z.number().int().min(0).max(10_000).optional(),
   })
   .refine(
-    (data) => data.isMuted !== undefined || data.isPinned !== undefined,
-    { message: 'Provide isMuted or isPinned.' },
+    (data) =>
+      data.isMuted !== undefined ||
+      data.isPinned !== undefined ||
+      data.isArchived !== undefined ||
+      data.pinnedOrder !== undefined,
+    { message: 'Provide at least one conversation preference field.' },
   );
 
 export const updateNotificationPreferencesSchema = z
@@ -531,4 +537,33 @@ export const appearanceSettingsSchema = z.object({
       customImageUrl: z.string().url().max(1000).nullable().optional(),
     })
     .optional(),
+});
+
+export const createChatFolderSchema = z.object({
+  title: z.string().trim().min(1, 'Folder name is required.').max(32),
+  icon: z.string().trim().min(1).max(24).optional(),
+  includeTypes: z
+    .array(z.enum(['direct', 'group', 'channel', 'saved']))
+    .max(4)
+    .optional(),
+  conversationIds: z.array(z.string().uuid()).max(200).optional(),
+});
+
+export const updateChatFolderSchema = z
+  .object({
+    title: z.string().trim().min(1).max(32).optional(),
+    icon: z.string().trim().min(1).max(24).optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional(),
+    includeTypes: z
+      .array(z.enum(['direct', 'group', 'channel', 'saved']))
+      .max(4)
+      .optional(),
+    conversationIds: z.array(z.string().uuid()).max(200).optional(),
+  })
+  .refine((data) => Object.values(data).some((v) => v !== undefined), {
+    message: 'Provide at least one folder field to update.',
+  });
+
+export const reorderChatFoldersSchema = z.object({
+  folderIds: z.array(z.string().uuid()).min(1).max(40),
 });

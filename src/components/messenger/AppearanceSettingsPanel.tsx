@@ -97,14 +97,14 @@ export function AppearanceSettingsPanel({
 
   return (
     <div className="space-y-5">
-      <section className="musey-glass rounded-3xl border border-[var(--musey-border)] p-5">
+      <section className="rounded-2xl border border-[var(--tg-border)] bg-[var(--tg-bg-surface)] p-5">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-[var(--musey-accent)]" />
-          <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">
+          <Sparkles className="h-4 w-4 text-[var(--tg-accent)]" />
+          <h3 className="text-sm font-semibold text-[var(--tg-text-primary)]">
             {t.appearance.presetsTitle}
           </h3>
         </div>
-        <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+        <p className="mt-1 text-xs text-[var(--tg-text-secondary)]">
           {t.appearance.presetsDesc}
         </p>
 
@@ -123,32 +123,33 @@ export function AppearanceSettingsPanel({
                     accentColor: def.defaultAccent,
                   })
                 }
-                className={`flex flex-col gap-2.5 rounded-2xl border p-3.5 text-left transition-all ${
+                className={`flex flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-colors ${
                   active
-                    ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] ring-1 ring-white/20'
-                    : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] hover:border-[var(--musey-border-strong)]'
+                    ? 'border-[var(--tg-accent)] bg-[var(--tg-accent-soft)]'
+                    : 'border-[var(--tg-border)] bg-[var(--tg-bg-elevated)] hover:border-[var(--tg-border-strong)]'
                 }`}
               >
                 <div className="flex w-full items-center justify-between">
                   <div
-                    style={{
-                      background: def.canvasBg,
-                      backgroundImage: def.ambientGradient,
-                    }}
-                    className="flex h-8 w-14 items-center justify-end rounded-xl border border-white/15 p-1"
+                    style={{ backgroundColor: def.canvasBg }}
+                    className="flex h-8 w-14 items-center justify-between rounded-lg border border-[var(--tg-border-strong)] p-1.5"
                   >
                     <span
+                      style={{ backgroundColor: def.bubbleInBg }}
+                      className="h-2.5 w-4 rounded-sm"
+                    />
+                    <span
                       style={{ backgroundColor: def.defaultAccent }}
-                      className="h-3.5 w-3.5 rounded-full shadow"
+                      className="h-3 w-3 rounded-full"
                     />
                   </div>
                   {active ? (
-                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white">
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--tg-accent)] text-white">
                       <Check className="h-3 w-3" />
                     </span>
                   ) : null}
                 </div>
-                <span className="text-xs font-semibold text-[var(--musey-text-primary)]">
+                <span className="text-xs font-semibold text-[var(--tg-text-primary)]">
                   {presetLabels[presetId]}
                 </span>
               </button>
@@ -227,23 +228,23 @@ export function AppearanceSettingsPanel({
         </div>
       </section>
 
-      <section className="musey-glass rounded-3xl border border-[var(--musey-border)] p-5">
-        <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">
+      <section className="rounded-2xl border border-[var(--tg-border)] bg-[var(--tg-bg-surface)] p-5">
+        <h3 className="text-sm font-semibold text-[var(--tg-text-primary)]">
           {t.appearance.wallpaperTitle}
         </h3>
-        <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+        <p className="mt-1 text-xs text-[var(--tg-text-secondary)]">
           {t.appearance.wallpaperDesc}
         </p>
 
         {/* Live mini chat preview */}
-        <div className="relative mt-4 h-36 overflow-hidden rounded-2xl border border-[var(--musey-border-strong)] p-3">
+        <div className="relative mt-4 h-36 overflow-hidden rounded-xl border border-[var(--tg-border-strong)] p-3">
           <div
             aria-hidden="true"
             style={{
               backgroundColor:
                 appearance.chatWallpaper.type === 'solid'
                   ? appearance.chatWallpaper.solidColor
-                  : 'var(--musey-bg-canvas)',
+                  : 'var(--tg-bg-canvas)',
               backgroundImage:
                 appearance.chatWallpaper.type === 'image' &&
                 appearance.chatWallpaper.customImageUrl
@@ -271,12 +272,12 @@ export function AppearanceSettingsPanel({
             />
           ) : null}
           <div className="relative z-10 flex h-full flex-col justify-end gap-2">
-            <div className="max-w-[70%] self-start rounded-2xl rounded-bl-md border border-white/15 bg-[var(--musey-glass-bg)] px-3 py-2 text-xs text-[var(--musey-text-primary)] backdrop-blur-md">
+            <div className="max-w-[70%] self-start rounded-2xl rounded-bl-sm bg-[var(--tg-bubble-in)] px-3 py-2 text-xs text-[var(--tg-bubble-in-text)] shadow-xs">
               {t.appearance.previewIncoming}
             </div>
             <div
               style={{ backgroundColor: appearance.accentColor }}
-              className="max-w-[70%] self-end rounded-2xl rounded-br-md px-3 py-2 text-xs text-white shadow"
+              className="max-w-[70%] self-end rounded-2xl rounded-br-sm px-3 py-2 text-xs text-white shadow-xs"
             >
               {t.appearance.previewOutgoing}
             </div>

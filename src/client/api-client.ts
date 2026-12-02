@@ -5,6 +5,7 @@ import type {
   AttachmentKind,
   AttachmentUploadSessionDto,
   CallSessionDto,
+  ChatFolderDto,
   ContactItem,
   ConversationBanItem,
   ConversationInviteItem,
@@ -459,12 +460,19 @@ export function pinConversationMessageApi(
 
 export function updateConversationPreferencesApi(
   conversationId: string,
-  patch: { isMuted?: boolean; isPinned?: boolean },
+  patch: {
+    isMuted?: boolean;
+    isPinned?: boolean;
+    isArchived?: boolean;
+    pinnedOrder?: number;
+  },
 ) {
   return requestApi<{
     conversationId: string;
     isMuted?: boolean;
     isPinned?: boolean;
+    isArchived?: boolean;
+    pinnedOrder?: number;
   }>(`/api/v1/conversations/${conversationId}/preferences`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
@@ -978,5 +986,52 @@ export function uploadChatWallpaperApi(file: File) {
   return requestApi<AppearanceSettingsDto>('/api/v1/appearance/wallpaper', {
     method: 'POST',
     body,
+  });
+}
+
+export function listChatFoldersApi() {
+  return requestApi<ChatFolderDto[]>('/api/v1/folders', {
+    cache: 'no-store',
+  });
+}
+
+export function createChatFolderApi(payload: {
+  title: string;
+  icon?: string;
+  includeTypes?: Array<'direct' | 'group' | 'channel' | 'saved'>;
+  conversationIds?: string[];
+}) {
+  return requestApi<ChatFolderDto>('/api/v1/folders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateChatFolderApi(
+  folderId: string,
+  patch: {
+    title?: string;
+    icon?: string;
+    sortOrder?: number;
+    includeTypes?: Array<'direct' | 'group' | 'channel' | 'saved'>;
+    conversationIds?: string[];
+  },
+) {
+  return requestApi<ChatFolderDto>(`/api/v1/folders/${folderId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteChatFolderApi(folderId: string) {
+  return requestApi<{ deleted: true }>(`/api/v1/folders/${folderId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function reorderChatFoldersApi(folderIds: string[]) {
+  return requestApi<ChatFolderDto[]>('/api/v1/folders/reorder', {
+    method: 'POST',
+    body: JSON.stringify({ folderIds }),
   });
 }
