@@ -23,6 +23,7 @@ export interface TranslationDictionary {
     russian: string;
     youPrefix: string;
     errorLabel: string;
+    advancedOptions: string;
   };
   nav: {
     primaryNavAria: string;
@@ -655,7 +656,13 @@ export interface TranslationDictionary {
     connecting: string;
     reconnecting: string;
     connectionFailed: string;
+    connectionFailedRetry: string;
+    retryConnection: string;
     micPermissionError: string;
+    mediaUnavailableHttps: string;
+    mediaDeviceBusy: string;
+    callPrivacyBlocked: string;
+    callRequestTimeout: string;
     cameraFallbackNotice: string;
     startVoiceCall: string;
     startVideoCall: string;

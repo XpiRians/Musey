@@ -187,11 +187,17 @@ export function ConversationSidebar({
     axis: 'x' | 'y' | null;
   } | null>(null);
 
-  useEffect(() => {
+  const swipeContextKey = `${selectedConversationId ?? ''}:${activeFolderId ?? ''}:${archiveViewOpen}:${activeSection}`;
+  const [syncedSwipeKey, setSyncedSwipeKey] = useState(swipeContextKey);
+  if (syncedSwipeKey !== swipeContextKey) {
+    setSyncedSwipeKey(swipeContextKey);
     setSwipeOpenConvId(null);
     setSwipeDragState(null);
+  }
+
+  useEffect(() => {
     swipeTouchRef.current = null;
-  }, [selectedConversationId, activeFolderId, archiveViewOpen, activeSection]);
+  }, [swipeContextKey]);
 
   const [contextMenuState, setContextMenuState] = useState<{
     conv: ConversationSummary;

@@ -92,11 +92,14 @@ export function SettingsWorkspace({
   onLogout,
 }: SettingsWorkspaceProps) {
   const { locale, t, setLocale } = useI18n();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
-  const [syncedInitialTab, setSyncedInitialTab] = useState<SettingsTab>(initialTab);
+  const resolvedInitialTab: SettingsTab =
+    initialTab === 'platform' ? 'account' : initialTab;
+  const [activeTab, setActiveTab] = useState<SettingsTab>(resolvedInitialTab);
+  const [syncedInitialTab, setSyncedInitialTab] =
+    useState<SettingsTab>(initialTab);
   if (syncedInitialTab !== initialTab) {
     setSyncedInitialTab(initialTab);
-    setActiveTab(initialTab);
+    setActiveTab(initialTab === 'platform' ? 'account' : initialTab);
   }
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const avatarInputRef = useRef<HTMLInputElement>(null);
@@ -141,9 +144,8 @@ export function SettingsWorkspace({
 
   const settingsTabs: Array<{ id: SettingsTab; label: string }> = [
     { id: 'appearance', label: t.settings.tabs.appearance },
-    { id: 'account', label: t.settings.tabs.account },
     { id: 'privacy', label: t.settings.tabs.privacy },
-    { id: 'platform', label: t.settings.tabs.platform },
+    { id: 'account', label: t.settings.tabs.account },
   ];
 
   useEffect(() => {
@@ -203,7 +205,7 @@ export function SettingsWorkspace({
   }, [username, profile, locale, t.auth.usernameTaken, t.auth.validation.usernameReserved]);
 
   useEffect(() => {
-    if (activeTab !== 'platform') return;
+    if (activeTab !== 'account' && activeTab !== 'platform') return;
     let cancelled = false;
     void fetchStorageQuotaApi().then((res) => {
       if (!cancelled && res.ok) {
@@ -1162,6 +1164,94 @@ export function SettingsWorkspace({
               </button>
             </div>
           </div>
+          <details
+            open={initialTab === 'platform'}
+            className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5"
+          >
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-[var(--musey-text-primary)]">
+              <Server
+                className="h-4 w-4 text-[var(--musey-accent)]"
+                aria-hidden="true"
+              />
+              <span>
+                {t.common.advancedOptions} · {t.settings.tabs.platform}
+              </span>
+            </summary>
+
+            <div className="mt-4 space-y-4">
+              <div>
+                <h3 className="text-xs font-semibold text-[var(--musey-text-primary)]">
+                  {t.settings.platformTitle}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--musey-text-secondary)]">
+                  {t.settings.platformDesc}
+                </p>
+                <dl className="mt-3 grid gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-3.5 text-xs sm:grid-cols-2">
+                  <div>
+                    <dt className="text-[var(--musey-text-muted)]">
+                      {t.settings.serviceLabel}
+                    </dt>
+                    <dd className="mt-0.5 font-mono text-[var(--musey-text-primary)]">
+                      {health?.service ?? 'musey-api'} v{health?.version ?? '0.4.0'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[var(--musey-text-muted)]">
+                      {t.settings.supabaseLabel}
+                    </dt>
+                    <dd className="mt-0.5 inline-flex items-center gap-1.5 font-mono text-[var(--musey-teal)]">
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      {health?.supabaseConfigured
+                        ? t.settings.supabaseVerified
+                        : t.settings.supabaseMissing}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              {storageQuota ? (
+                <div className="border-t border-[var(--musey-border)] pt-4">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-[var(--musey-teal)]" aria-hidden="true" />
+                    <h3 className="text-xs font-semibold text-[var(--musey-text-primary)]">
+                      {t.settings.storageQuotaTitle}
+                    </h3>
+                  </div>
+                  <p className="mt-2 font-mono text-xs text-[var(--musey-text-secondary)]">
+                    {formatText(t.settings.storageQuotaUsed, {
+                      used: formatFileSize(storageQuota.usedBytes, locale),
+                      quota: formatFileSize(storageQuota.quotaBytes, locale),
+                      percent: storageQuota.usagePercent,
+                    })}
+                  </p>
+                  <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[var(--musey-bg-elevated)]">
+                    <div
+                      style={{
+                        width: `${Math.min(100, Math.max(2, storageQuota.usagePercent))}%`,
+                      }}
+                      className={`h-full rounded-full ${
+                        storageQuota.thresholdStatus === 'blocked' ||
+                        storageQuota.thresholdStatus === 'critical'
+                          ? 'bg-[var(--musey-danger)]'
+                          : storageQuota.thresholdStatus === 'warning'
+                            ? 'bg-[var(--musey-amber)]'
+                            : 'bg-[var(--musey-teal)]'
+                      }`}
+                    />
+                  </div>
+                  <p className="mt-2 text-xs font-medium text-[var(--musey-text-muted)]">
+                    {storageQuota.thresholdStatus === 'blocked'
+                      ? t.settings.storageStatusBlocked
+                      : storageQuota.thresholdStatus === 'critical'
+                        ? t.settings.storageStatusCritical
+                        : storageQuota.thresholdStatus === 'warning'
+                          ? t.settings.storageStatusWarning
+                          : t.settings.storageStatusOk}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          </details>
         </div>
       </div>
 
@@ -1176,92 +1266,6 @@ export function SettingsWorkspace({
           onProfileUpdated={onProfileUpdated}
           onUnblockUser={onUnblockUser}
         />
-      </div>
-
-      <div
-        role="tabpanel"
-        aria-labelledby={`${idPrefix}-tab-platform`}
-        hidden={activeTab !== 'platform'}
-      >
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
-            <div className="flex items-center gap-2.5">
-              <Server
-                className="h-4 w-4 text-[var(--musey-accent)]"
-                aria-hidden="true"
-              />
-              <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">
-                {t.settings.platformTitle}
-              </h3>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-[var(--musey-text-secondary)]">
-              {t.settings.platformDesc}
-            </p>
-            <dl className="mt-4 grid gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-4 text-xs sm:grid-cols-2">
-              <div>
-                <dt className="text-[var(--musey-text-muted)]">
-                  {t.settings.serviceLabel}
-                </dt>
-                <dd className="mt-0.5 font-mono text-[var(--musey-text-primary)]">
-                  {health?.service ?? 'musey-api'} v{health?.version ?? '0.4.0'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[var(--musey-text-muted)]">
-                  {t.settings.supabaseLabel}
-                </dt>
-                <dd className="mt-0.5 inline-flex items-center gap-1.5 font-mono text-[var(--musey-teal)]">
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  {health?.supabaseConfigured
-                    ? t.settings.supabaseVerified
-                    : t.settings.supabaseMissing}
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          {storageQuota ? (
-            <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
-              <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-[var(--musey-teal)]" aria-hidden="true" />
-                <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">
-                  {t.settings.storageQuotaTitle}
-                </h3>
-              </div>
-              <p className="mt-2 font-mono text-xs text-[var(--musey-text-secondary)]">
-                {formatText(t.settings.storageQuotaUsed, {
-                  used: formatFileSize(storageQuota.usedBytes, locale),
-                  quota: formatFileSize(storageQuota.quotaBytes, locale),
-                  percent: storageQuota.usagePercent,
-                })}
-              </p>
-              <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[var(--musey-bg-elevated)]">
-                <div
-                  style={{
-                    width: `${Math.min(100, Math.max(2, storageQuota.usagePercent))}%`,
-                  }}
-                  className={`h-full rounded-full ${
-                    storageQuota.thresholdStatus === 'blocked' ||
-                    storageQuota.thresholdStatus === 'critical'
-                      ? 'bg-[var(--musey-danger)]'
-                      : storageQuota.thresholdStatus === 'warning'
-                        ? 'bg-[var(--musey-amber)]'
-                        : 'bg-[var(--musey-teal)]'
-                  }`}
-                />
-              </div>
-              <p className="mt-2 text-xs font-medium text-[var(--musey-text-muted)]">
-                {storageQuota.thresholdStatus === 'blocked'
-                  ? t.settings.storageStatusBlocked
-                  : storageQuota.thresholdStatus === 'critical'
-                    ? t.settings.storageStatusCritical
-                    : storageQuota.thresholdStatus === 'warning'
-                      ? t.settings.storageStatusWarning
-                      : t.settings.storageStatusOk}
-              </p>
-            </div>
-          ) : null}
-        </div>
       </div>
 
       <ModalDialog

@@ -58,15 +58,31 @@ async function requestApi<T>(
   const isFormData =
     typeof FormData !== 'undefined' && init?.body instanceof FormData;
 
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      'X-Musey-Platform': 'web',
-      'X-Musey-Client-Version': '0.3.0',
-      ...(init?.headers ?? {}),
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+        'X-Musey-Platform': 'web',
+        'X-Musey-Client-Version': '0.3.0',
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: isAbort
+          ? 'Request timed out.'
+          : err instanceof Error
+            ? err.message
+            : 'Network request failed.',
+      },
+    };
+  }
 
   try {
     return (await response.json()) as ApiResponse<T>;
@@ -965,14 +981,25 @@ export function listCallsApi() {
   });
 }
 
-export function createCallApi(payload: {
-  targetUserId: string;
-  conversationId?: string | null;
-  hasVideo?: boolean;
-}) {
+export function createCallApi(
+  payload: {
+    targetUserId: string;
+    conversationId?: string | null;
+    hasVideo?: boolean;
+  },
+  signal?: AbortSignal,
+) {
   return requestApi<CallSessionDto>('/api/v1/calls', {
     method: 'POST',
     body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function fetchCallIceServersApi(signal?: AbortSignal) {
+  return requestApi<{ iceServers: RTCIceServer[] }>('/api/v1/calls/ice', {
+    cache: 'no-store',
+    signal,
   });
 }
 
@@ -980,10 +1007,12 @@ export function updateCallActionApi(
   callId: string,
   action: 'accept' | 'decline' | 'end' | 'missed' | 'busy',
   endReason?: string,
+  signal?: AbortSignal,
 ) {
   return requestApi<CallSessionDto>(`/api/v1/calls/${callId}`, {
     method: 'PATCH',
     body: JSON.stringify({ action, endReason }),
+    signal,
   });
 }
 

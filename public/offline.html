@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#17212b" />
+    <title>MUSEY — Нет подключения / Offline</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #0e1621;
+        color: #f5f7fa;
+        padding: 24px;
+      }
+      .card {
+        max-width: 360px;
+        width: 100%;
+        background: #17212b;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 24px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.4);
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        margin: 0 auto 14px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #93a1b2;
+      }
+      button {
+        appearance: none;
+        border: 0;
+        border-radius: 9999px;
+        background: #3390ec;
+        color: #fff;
+        font-size: 14px;
+        font-weight: 600;
+        padding: 12px 24px;
+        cursor: pointer;
+        width: 100%;
+      }
+      button:active {
+        transform: scale(0.98);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img class="logo" src="/icons/icon-192.png" alt="MUSEY" />
+      <h1>Нет подключения к интернету</h1>
+      <p>
+        Проверьте сеть и попробуйте обновить страницу. Как только связь вернётся, чаты синхронизируются автоматически.
+      </p>
+      <button type="button" onclick="window.location.reload()">
+        Повторить / Retry
+      </button>
+    </main>
+  </body>
+</html>

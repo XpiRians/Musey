@@ -415,14 +415,16 @@ export function PrivacySettingsTab({
         )}
       </div>
 
-      <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
-        <div className="flex items-center gap-2">
-          <Eye className="h-4 w-4 text-[var(--musey-teal)]" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">
-            {t.privacy.previewTitle}
-          </h3>
-        </div>
-        <p className="mt-1 text-xs text-[var(--musey-text-secondary)]">
+      <details className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-[var(--musey-text-primary)]">
+          <span className="flex items-center gap-2">
+            <Eye className="h-4 w-4 text-[var(--musey-teal)]" aria-hidden="true" />
+            <span>
+              {t.common.advancedOptions} · {t.privacy.previewTitle}
+            </span>
+          </span>
+        </summary>
+        <p className="mt-2 text-xs text-[var(--musey-text-secondary)]">
           {t.privacy.previewSubtitle}
         </p>
 
@@ -523,7 +525,7 @@ export function PrivacySettingsTab({
             </dl>
           </div>
         ) : null}
-      </div>
+      </details>
 
       <div className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
         <div className="flex items-center gap-2">

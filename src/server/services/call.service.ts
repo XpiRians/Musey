@@ -86,7 +86,7 @@ export async function createCallSession(
     };
   }
 
-  // End any stale ringing calls from this caller first
+  // End any stale ringing/active calls involving this user so button/session never hangs
   await supabase
     .from('call_sessions')
     .update({
@@ -95,7 +95,7 @@ export async function createCallSession(
       ended_by: callerId,
       end_reason: 'superseded',
     })
-    .eq('caller_id', callerId)
+    .or(`caller_id.eq.${callerId},callee_id.eq.${callerId}`)
     .in('status', ['ringing', 'active']);
 
   const { data, error } = await supabase

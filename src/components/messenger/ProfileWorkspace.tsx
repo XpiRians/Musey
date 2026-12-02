@@ -1042,113 +1042,118 @@ export function ProfileWorkspace({
             </label>
           </div>
 
-          {/* Pattern + Emoji + Opacity */}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <p className="text-xs font-semibold text-[var(--musey-text-primary)]">
-                {t.profile.bannerPatternLabel}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {BANNER_PATTERNS.map((pat) => (
-                  <button
-                    key={pat}
-                    type="button"
-                    onClick={() =>
-                      setTheme((prev) => ({ ...prev, pattern: pat }))
-                    }
-                    className={`rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
-                      theme.pattern === pat
-                        ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)]'
-                    }`}
-                  >
-                    {t.profile.patterns[pat]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-semibold text-[var(--musey-text-primary)]">
-                {t.profile.patternEmojiLabel}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {PATTERN_EMOJIS.map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    onClick={() =>
-                      setTheme((prev) => ({ ...prev, patternEmoji: emoji }))
-                    }
-                    className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border text-base ${
-                      theme.patternEmoji === emoji
-                        ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)]'
-                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)]'
-                    }`}
-                  >
-                    {emoji}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {theme.pattern !== 'none' ? (
-            <div>
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor={`${idPrefix}-pat-opacity`}
-                  className="text-xs font-semibold text-[var(--musey-text-primary)]"
-                >
-                  {t.profile.patternOpacityLabel}
-                </label>
-                <span className="font-mono text-xs text-[var(--musey-text-muted)]">
-                  {Math.round(patternOpacity * 100)}%
-                </span>
-              </div>
-              <input
-                id={`${idPrefix}-pat-opacity`}
-                type="range"
-                min={0.05}
-                max={0.65}
-                step={0.05}
-                value={patternOpacity}
-                onChange={(e) =>
-                  setTheme((prev) => ({
-                    ...prev,
-                    patternOpacity: Number.parseFloat(e.target.value),
-                  }))
-                }
-                className="mt-1.5 h-1.5 w-full cursor-pointer accent-[var(--musey-accent)]"
-              />
-            </div>
-          ) : null}
-
+          {/* Pattern */}
           <div>
             <p className="text-xs font-semibold text-[var(--musey-text-primary)]">
-              {t.profile.cardStyleLabel}
+              {t.profile.bannerPatternLabel}
             </p>
-            <div className="mt-2 flex gap-2">
-              {(['glass', 'solid', 'gradient'] as ProfileCardStyle[]).map(
-                (style) => (
-                  <button
-                    key={style}
-                    type="button"
-                    onClick={() =>
-                      setTheme((prev) => ({ ...prev, cardStyle: style }))
-                    }
-                    className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                      theme.cardStyle === style
-                        ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)]'
-                    }`}
-                  >
-                    {t.profile.cardStyles[style]}
-                  </button>
-                ),
-              )}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {BANNER_PATTERNS.map((pat) => (
+                <button
+                  key={pat}
+                  type="button"
+                  onClick={() =>
+                    setTheme((prev) => ({ ...prev, pattern: pat }))
+                  }
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
+                    theme.pattern === pat
+                      ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                      : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)]'
+                  }`}
+                >
+                  {t.profile.patterns[pat]}
+                </button>
+              ))}
             </div>
           </div>
+
+          <details className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)]/60 p-3.5">
+            <summary className="cursor-pointer list-none text-xs font-semibold text-[var(--musey-text-secondary)]">
+              {t.common.advancedOptions} ({t.profile.patternEmojiLabel} / {t.profile.cardStyleLabel})
+            </summary>
+            <div className="mt-3 space-y-4">
+              <div>
+                <p className="text-xs font-semibold text-[var(--musey-text-primary)]">
+                  {t.profile.patternEmojiLabel}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {PATTERN_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() =>
+                        setTheme((prev) => ({ ...prev, patternEmoji: emoji }))
+                      }
+                      className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border text-base ${
+                        theme.patternEmoji === emoji
+                          ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)]'
+                          : 'border-[var(--musey-border)] bg-[var(--musey-bg-surface)]'
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {theme.pattern !== 'none' ? (
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor={`${idPrefix}-pat-opacity`}
+                      className="text-xs font-semibold text-[var(--musey-text-primary)]"
+                    >
+                      {t.profile.patternOpacityLabel}
+                    </label>
+                    <span className="font-mono text-xs text-[var(--musey-text-muted)]">
+                      {Math.round(patternOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id={`${idPrefix}-pat-opacity`}
+                    type="range"
+                    min={0.05}
+                    max={0.65}
+                    step={0.05}
+                    value={patternOpacity}
+                    onChange={(e) =>
+                      setTheme((prev) => ({
+                        ...prev,
+                        patternOpacity: Number.parseFloat(e.target.value),
+                      }))
+                    }
+                    className="mt-1.5 h-1.5 w-full cursor-pointer accent-[var(--musey-accent)]"
+                  />
+                </div>
+              ) : null}
+
+              <div>
+                <p className="text-xs font-semibold text-[var(--musey-text-primary)]">
+                  {t.profile.cardStyleLabel}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  {(['glass', 'solid', 'gradient'] as ProfileCardStyle[]).map(
+                    (style) => (
+                      <button
+                        key={style}
+                        type="button"
+                        onClick={() =>
+                          setTheme((prev) => ({ ...prev, cardStyle: style }))
+                        }
+                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                          theme.cardStyle === style
+                            ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                            : 'border-[var(--musey-border)] bg-[var(--musey-bg-surface)] text-[var(--musey-text-secondary)]'
+                        }`}
+                      >
+                        {t.profile.cardStyles[style]}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 

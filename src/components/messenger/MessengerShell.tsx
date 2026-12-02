@@ -95,6 +95,12 @@ import {
   toggleTwoStateColorScheme,
   useColorSchemeState,
 } from '@/client/theme';
+import {
+  acquireCallMediaStream,
+  clearStashedCallStream,
+  describeCallMediaError,
+  stashCallMediaStream,
+} from '@/client/call-media';
 import { useSwipeBack } from '@/client/use-swipe-back';
 import { formatText, translateApiError } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -353,6 +359,7 @@ export function MessengerShell({
     'profile' | null
   >(null);
   const [activeCall, setActiveCall] = useState<CallSessionDto | null>(null);
+  const [startingCall, setStartingCall] = useState(false);
   const [callBannerError, setCallBannerError] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [peerTypingConvId, setPeerTypingConvId] = useState<string | null>(null);
@@ -599,12 +606,49 @@ export function MessengerShell({
     let userChannel: ReturnType<typeof supabase.channel> | null = null;
     let presenceChannel: ReturnType<typeof supabase.channel> | null = null;
 
+    const syncActiveCalls = async () => {
+      try {
+        const res = await listCallsApi();
+        if (cancelled || !res.ok) return;
+        const nowMs = Date.now();
+        const ringingForMe = res.data.find(
+          (c) =>
+            c.status === 'ringing' &&
+            c.calleeId === initialUser.id &&
+            nowMs - Date.parse(c.startedAt) < 45_000,
+        );
+        if (ringingForMe && !activeCallRef.current) {
+          console.info(`[call] catch-up found incoming ringing callId=${ringingForMe.id}`);
+          setActiveCall(ringingForMe);
+          return;
+        }
+        const current = activeCallRef.current;
+        if (current) {
+          const fresh = res.data.find((c) => c.id === current.id);
+          if (
+            fresh &&
+            (fresh.status === 'ended' ||
+              fresh.status === 'declined' ||
+              fresh.status === 'missed' ||
+              fresh.status === 'busy')
+          ) {
+            setActiveCall(null);
+          } else if (fresh && fresh.status !== current.status) {
+            setActiveCall(fresh);
+          }
+        }
+      } catch {
+        // Ignore transient call catch-up failure.
+      }
+    };
+
     const triggerCatchUpSync = () => {
       if (cancelled) return;
       setSyncVersion((prev) => prev + 1);
       void refreshConversations();
       void refreshContacts();
       void refreshProfile();
+      void syncActiveCalls();
     };
 
     const emitMessageEvent = (event: RealtimeMessageEvent) => {
@@ -1152,11 +1196,15 @@ export function MessengerShell({
             ) {
               return;
             }
+            console.info(
+              `[call] realtime call_sessions event=${payload.eventType} callId=${row.id} status=${row.status}`,
+            );
             if (row.status === 'ringing' && row.callee_id === initialUser.id) {
               void listCallsApi().then((res) => {
                 if (res.ok) {
                   const found = res.data.find((c) => c.id === row.id);
                   if (found && found.status === 'ringing') {
+                    console.info(`[call] presenting incoming callId=${found.id}`);
                     setActiveCall(found);
                   }
                 }
@@ -1170,6 +1218,7 @@ export function MessengerShell({
                 row.status === 'missed' ||
                 row.status === 'busy'
               ) {
+                console.info(`[call] closing session due to status=${row.status}`);
                 setActiveCall(null);
               } else if (row.status === 'active') {
                 void listCallsApi().then((res) => {
@@ -1199,6 +1248,8 @@ export function MessengerShell({
           );
           if (hasConnectedOnce) {
             triggerCatchUpSync();
+          } else {
+            void syncActiveCalls();
           }
           hasConnectedOnce = true;
         } else if (
@@ -1370,28 +1421,94 @@ export function MessengerShell({
     void updateAppearanceSettingsApi(next);
   }, []);
 
+  const startingCallRef = useRef(false);
+
   const handleStartCall = useCallback(
     async (
       targetUserId: string,
       hasVideo = false,
       conversationId?: string | null,
     ) => {
-      setCallBannerError(null);
-      const res = await createCallApi({
-        targetUserId,
-        conversationId: conversationId ?? null,
-        hasVideo,
-      });
-      if (!res.ok) {
-        setCallBannerError(
-          translateApiError(locale, res.error.code, res.error.message),
-        );
-        window.setTimeout(() => setCallBannerError(null), 4500);
+      if (startingCallRef.current) {
+        console.warn('[call] ignoring duplicate start call while pending');
         return;
       }
-      setActiveCall(res.data);
+      if (blockedIdsRef.current.has(targetUserId)) {
+        console.warn(`[call] blocked peer target=${targetUserId}`);
+        showToast(t.calls.callPrivacyBlocked, 'error');
+        return;
+      }
+
+      startingCallRef.current = true;
+      setStartingCall(true);
+      setCallBannerError(null);
+      console.info(
+        `[call] start click target=${targetUserId} hasVideo=${hasVideo} conv=${conversationId ?? 'none'}`,
+      );
+
+      let effectiveVideo = hasVideo;
+      try {
+        // Request mic/cam right inside user click gesture so Safari/Chrome never silently block
+        const acquired = await acquireCallMediaStream(hasVideo, 'user');
+        effectiveVideo = acquired.videoGranted;
+        stashCallMediaStream(acquired.stream);
+        if (hasVideo && !acquired.videoGranted) {
+          showToast(t.calls.cameraFallbackNotice, 'info');
+        }
+      } catch (err) {
+        const msg = describeCallMediaError(err, t.calls);
+        console.error('[call] prewarm getUserMedia failed:', err);
+        setCallBannerError(msg);
+        showToast(msg, 'error');
+        window.setTimeout(() => setCallBannerError(null), 5000);
+        startingCallRef.current = false;
+        setStartingCall(false);
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutTimer = window.setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await createCallApi(
+          {
+            targetUserId,
+            conversationId: conversationId ?? null,
+            hasVideo: effectiveVideo,
+          },
+          controller.signal,
+        );
+        if (!res.ok) {
+          clearStashedCallStream();
+          const msg = controller.signal.aborted
+            ? t.calls.callRequestTimeout
+            : res.error.code === 'FORBIDDEN'
+              ? t.calls.callPrivacyBlocked
+              : translateApiError(locale, res.error.code, res.error.message);
+          console.error('[call] createCallApi failed:', res.error);
+          setCallBannerError(msg);
+          showToast(msg, 'error');
+          window.setTimeout(() => setCallBannerError(null), 5000);
+          return;
+        }
+        console.info(`[call] session created callId=${res.data.id} status=${res.data.status}`);
+        setActiveCall(res.data);
+      } catch (err) {
+        clearStashedCallStream();
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : t.calls.callRequestTimeout;
+        console.error('[call] unexpected createCall error:', err);
+        setCallBannerError(msg);
+        showToast(msg, 'error');
+        window.setTimeout(() => setCallBannerError(null), 5000);
+      } finally {
+        window.clearTimeout(timeoutTimer);
+        startingCallRef.current = false;
+        setStartingCall(false);
+      }
     },
-    [locale],
+    [locale, showToast, t.calls],
   );
 
   const handleSelectSection = useCallback(
@@ -2367,133 +2484,65 @@ export function MessengerShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-              {activeSection === 'chats' && activeConversation ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleToggleChatPin(
-                        activeConversation.id,
-                        Boolean(activeConversation.isPinned),
-                      )
-                    }
-                    title={
-                      activeConversation.isPinned
-                        ? t.chat.unpinChat
-                        : t.chat.pinChat
-                    }
-                    aria-label={
-                      activeConversation.isPinned
-                        ? t.chat.unpinChat
-                        : t.chat.pinChat
-                    }
-                    className={`hidden h-9 w-9 items-center justify-center rounded-full transition-colors sm:inline-flex ${
-                      activeConversation.isPinned
-                        ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                        : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
-                    }`}
-                  >
-                    {activeConversation.isPinned ? (
-                      <PinOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Pin className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleToggleChatMute(
-                        activeConversation.id,
-                        Boolean(activeConversation.isMuted),
-                      )
-                    }
-                    title={
-                      activeConversation.isMuted
-                        ? t.chat.unmuteChat
-                        : t.chat.muteChat
-                    }
-                    aria-label={
-                      activeConversation.isMuted
-                        ? t.chat.unmuteChat
-                        : t.chat.muteChat
-                    }
-                    className={`hidden h-9 w-9 items-center justify-center rounded-full transition-colors sm:inline-flex ${
-                      activeConversation.isMuted
-                        ? 'bg-[var(--musey-amber)]/15 text-[var(--musey-amber)]'
-                        : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
-                    }`}
-                  >
-                    {activeConversation.isMuted ? (
-                      <BellOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Bell className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </>
-              ) : null}
-
               {activeSection === 'chats' && activeConversation?.peer ? (
                 <>
                   <button
                     type="button"
-                    disabled={
-                      blockedUserIdSet.has(activeConversation.peer.id) ||
-                      activeConversation.peer.canCall === false
-                    }
-                    onClick={() =>
+                    disabled={startingCall}
+                    onClick={() => {
+                      if (
+                        blockedUserIdSet.has(activeConversation.peer!.id) ||
+                        activeConversation.peer!.canCall === false
+                      ) {
+                        showToast(t.calls.callPrivacyBlocked, 'error');
+                        return;
+                      }
                       void handleStartCall(
                         activeConversation.peer!.id,
                         false,
                         activeConversation.id,
-                      )
-                    }
+                      );
+                    }}
                     title={t.calls.startVoiceCall}
                     aria-label={t.calls.startVoiceCall}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-teal)] disabled:opacity-45"
+                    className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-teal)] disabled:opacity-45 ${
+                      blockedUserIdSet.has(activeConversation.peer.id) ||
+                      activeConversation.peer.canCall === false
+                        ? 'text-[var(--musey-text-muted)] opacity-55'
+                        : 'text-[var(--musey-text-secondary)]'
+                    }`}
                   >
                     <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
-                    disabled={
-                      blockedUserIdSet.has(activeConversation.peer.id) ||
-                      activeConversation.peer.canCall === false
-                    }
-                    onClick={() =>
+                    disabled={startingCall}
+                    onClick={() => {
+                      if (
+                        blockedUserIdSet.has(activeConversation.peer!.id) ||
+                        activeConversation.peer!.canCall === false
+                      ) {
+                        showToast(t.calls.callPrivacyBlocked, 'error');
+                        return;
+                      }
                       void handleStartCall(
                         activeConversation.peer!.id,
                         true,
                         activeConversation.id,
-                      )
-                    }
+                      );
+                    }}
                     title={t.calls.startVideoCall}
                     aria-label={t.calls.startVideoCall}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-accent)] disabled:opacity-45"
+                    className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-accent)] disabled:opacity-45 ${
+                      blockedUserIdSet.has(activeConversation.peer.id) ||
+                      activeConversation.peer.canCall === false
+                        ? 'text-[var(--musey-text-muted)] opacity-55'
+                        : 'text-[var(--musey-text-secondary)]'
+                    }`}
                   >
                     <Video className="h-[18px] w-[18px]" aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setProfileModalUserId(activeConversation.peer!.id)
-                    }
-                    aria-label={t.chat.viewProfile}
-                    className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] sm:inline-flex"
-                  >
-                    <User className="h-4 w-4" aria-hidden="true" />
-                    <span>{t.chat.viewProfile}</span>
-                  </button>
                 </>
-              ) : activeSection === 'chats' && activeConversation ? (
-                <button
-                  type="button"
-                  onClick={() => setManageCommunityOpen(true)}
-                  aria-label={t.community.manageInfoAria}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] sm:px-3"
-                >
-                  <Settings className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.community.infoTab}</span>
-                </button>
               ) : null}
 
               {activeSection === 'chats' && activeConversation ? (
@@ -2535,24 +2584,22 @@ export function MessengerShell({
                 </button>
               ) : null}
 
-              <button
-                type="button"
-                onClick={() => setInspectorOpen((prev) => !prev)}
-                aria-expanded={inspectorOpen}
-                aria-label={t.nav.toggleInspector}
-                className={`inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-xs font-medium transition-colors sm:px-3 ${
-                  activeSection === 'chats' && activeConversation
-                    ? 'hidden md:inline-flex'
-                    : ''
-                } ${
-                  inspectorOpen
-                    ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                    : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
-                }`}
-              >
-                <PanelRight className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden lg:inline">{t.nav.inspector}</span>
-              </button>
+              {!(activeSection === 'chats' && activeConversation) ? (
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen((prev) => !prev)}
+                  aria-expanded={inspectorOpen}
+                  aria-label={t.nav.toggleInspector}
+                  className={`inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-xs font-medium transition-colors sm:px-3 ${
+                    inspectorOpen
+                      ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                      : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
+                  }`}
+                >
+                  <PanelRight className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden lg:inline">{t.nav.inspector}</span>
+                </button>
+              ) : null}
             </div>
           </header>
 
@@ -2998,6 +3045,7 @@ export function MessengerShell({
 
       {activeCall ? (
         <CallOverlay
+          key={activeCall.id}
           call={activeCall}
           currentUserId={initialUser.id}
           onCallUpdated={(updated) => setActiveCall(updated)}

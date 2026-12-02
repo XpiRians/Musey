@@ -1,0 +1,20 @@
+appId: com.musey.desktop
+productName: MUSEY
+directories:
+  output: dist
+files:
+  - main.js
+  - package.json
+  - assets/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MUSEY

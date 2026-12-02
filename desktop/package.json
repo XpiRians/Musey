@@ -1,0 +1,15 @@
+{
+  "name": "musey-desktop",
+  "version": "0.1.0",
+  "description": "MUSEY Desktop Wrapper (Electron)",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}

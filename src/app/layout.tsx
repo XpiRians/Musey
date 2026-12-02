@@ -1,10 +1,21 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import Script from 'next/script';
 import { getDictionary } from '@/i18n';
 import { I18nProvider } from '@/i18n/I18nProvider';
 import { resolveServerLocale } from '@/i18n/locale.server';
 import { TgToastProvider } from '@/components/common/TgToast';
+import { PwaRegister } from '@/components/pwa/PwaRegister';
 import './globals.css';
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#17212b' },
+  ],
+};
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await resolveServerLocale();
@@ -12,6 +23,20 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: dict.meta.title,
     description: dict.meta.description,
+    manifest: '/manifest.webmanifest',
+    appleWebApp: {
+      capable: true,
+      title: 'MUSEY',
+      statusBarStyle: 'black-translucent',
+    },
+    icons: {
+      icon: [
+        { url: '/favicon.ico', sizes: '32x32 48x48' },
+        { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+        { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+      ],
+      apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180' }],
+    },
   };
 }
 
@@ -42,6 +67,7 @@ export default async function RootLayout({
           {COLOR_SCHEME_INIT_SCRIPT}
         </Script>
         <I18nProvider initialLocale={initialLocale}>
+          <PwaRegister />
           <TgToastProvider>{children}</TgToastProvider>
         </I18nProvider>
       </body>
