@@ -9,20 +9,27 @@ import {
 } from '@/contracts';
 import { useI18n } from '@/i18n/I18nProvider';
 import { VideoNotePlayer } from './VideoNotePlayer';
-import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import {
+  VoiceMessagePlayer,
+  type ActiveVoicePlaybackControl,
+} from './VoiceMessagePlayer';
 
 interface MessageAttachmentViewProps {
   attachment: AttachmentMeta;
   isOwn: boolean;
+  compactTimestamp?: React.ReactNode;
   onOpenLightbox: (attachment: AttachmentMeta) => void;
   onDownload: (attachment: AttachmentMeta) => void;
+  onVoicePlaybackChange?: (control: ActiveVoicePlaybackControl | null) => void;
 }
 
 export function MessageAttachmentView({
   attachment,
   isOwn,
+  compactTimestamp,
   onOpenLightbox,
   onDownload,
+  onVoicePlaybackChange,
 }: MessageAttachmentViewProps) {
   const { locale, t } = useI18n();
   const [mediaLoadFailed, setMediaLoadFailed] = useState(false);
@@ -89,6 +96,12 @@ export function MessageAttachmentView({
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        {compactTimestamp ? (
+          <div className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] text-white backdrop-blur-sm">
+            {compactTimestamp}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -129,7 +142,10 @@ export function MessageAttachmentView({
 
   if (attachment.kind === 'video_note') {
     return (
-      <VideoNotePlayer attachment={attachment} onDownload={onDownload} />
+      <VideoNotePlayer
+        attachment={attachment}
+        compactTimestamp={compactTimestamp}
+      />
     );
   }
 
@@ -139,6 +155,7 @@ export function MessageAttachmentView({
         attachment={attachment}
         isOwn={isOwn}
         onDownload={onDownload}
+        onPlaybackChange={onVoicePlaybackChange}
       />
     );
   }

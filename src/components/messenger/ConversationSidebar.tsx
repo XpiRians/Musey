@@ -4,6 +4,8 @@ import { useEffect, useId, useState } from 'react';
 import {
   Bell,
   BellOff,
+  Check,
+  CheckCheck,
   Link2,
   Loader2,
   Megaphone,
@@ -237,23 +239,25 @@ export function ConversationSidebar({
   return (
     <aside
       aria-label={t.nav.chats}
-      className={`musey-glass musey-theme-transition flex h-full w-full min-w-0 flex-col border-r border-[var(--musey-border)] md:w-[336px] md:shrink-0 lg:w-[364px] ${
-        visibleOnMobile ? 'flex' : 'hidden md:flex'
+      className={`musey-glass musey-theme-transition flex h-full w-full min-w-0 flex-col border-r border-[var(--musey-border)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:static md:w-[340px] md:shrink-0 md:translate-x-0 md:opacity-100 lg:w-[368px] ${
+        visibleOnMobile
+          ? 'translate-x-0 opacity-100'
+          : 'pointer-events-none -translate-x-[22%] opacity-75 md:pointer-events-auto'
       }`}
     >
-      <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-3 pt-safe">
+      <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-2.5 pt-safe">
         <div className="flex min-w-0 items-center gap-2.5">
           <MuseyLogo decorative className="h-8 w-8 shrink-0 md:hidden" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-base font-bold tracking-tight text-[var(--musey-text-primary)]">
+              <span className="truncate text-[17px] font-bold tracking-tight text-[var(--musey-text-primary)]">
                 {t.common.appName}
               </span>
-              <span className="rounded-md border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--musey-accent)]">
+              <span className="rounded-full bg-[var(--musey-accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--musey-accent)]">
                 {t.common.stageBadge}
               </span>
             </div>
-            <p className="truncate text-xs text-[var(--musey-text-muted)]">
+            <p className="truncate text-[11px] text-[var(--musey-text-muted)]">
               {subtitle}
             </p>
           </div>
@@ -349,13 +353,13 @@ export function ConversationSidebar({
         </div>
       </div>
 
-      <div className="px-4 pb-3">
+      <div className="px-3.5 pb-2">
         <label htmlFor={searchInputId} className="visually-hidden">
           {t.sidebar.searchLabel}
         </label>
         <div className="relative flex items-center">
           <Search
-            className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--musey-text-muted)]"
+            className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--musey-text-muted)]"
             aria-hidden="true"
           />
           <input
@@ -374,7 +378,7 @@ export function ConversationSidebar({
             placeholder={t.sidebar.searchPlaceholder}
             autoComplete="off"
             spellCheck={false}
-            className="h-10 w-full rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] pr-9 pl-9 text-sm text-[var(--musey-text-primary)] placeholder:text-[var(--musey-text-muted)] focus:border-[var(--musey-accent)]"
+            className="h-9 w-full rounded-full bg-[var(--musey-bg-elevated)] pr-9 pl-9 text-sm text-[var(--musey-text-primary)] placeholder:text-[var(--musey-text-muted)] focus:ring-2 focus:ring-[var(--musey-accent)]/50 focus:outline-none"
           />
           {hasQuery ? (
             <button
@@ -385,7 +389,7 @@ export function ConversationSidebar({
                 setCommunityMatches([]);
               }}
               aria-label={t.common.clearSearch}
-              className="absolute right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+              className="absolute right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -396,7 +400,7 @@ export function ConversationSidebar({
       <div
         role="group"
         aria-label={t.sidebar.filtersAria}
-        className="flex items-center gap-1.5 overflow-x-auto px-4 pb-3"
+        className="flex items-center gap-1 overflow-x-auto px-3.5 pb-2"
       >
         {filters.map(({ id, label }) => {
           const pressed = activeFilter === id;
@@ -406,9 +410,9 @@ export function ConversationSidebar({
               type="button"
               aria-pressed={pressed}
               onClick={() => onFilterChange(id)}
-              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition-all ${
                 pressed
-                  ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                  ? 'bg-[var(--musey-accent)] text-white shadow-xs'
                   : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
               }`}
             >
@@ -418,9 +422,9 @@ export function ConversationSidebar({
         })}
       </div>
 
-      <div className="musey-scroll flex-1 border-t border-[var(--musey-border)] px-3 py-3">
+      <div className="musey-scroll flex-1 border-t border-[var(--musey-border)]/70 px-1.5 py-1.5">
         {filteredConversations.length > 0 ? (
-          <ul className="space-y-1">
+          <ul>
             {filteredConversations.map((conv) => {
               const selected =
                 activeSection === 'chats' && conv.id === selectedConversationId;
@@ -441,11 +445,18 @@ export function ConversationSidebar({
                 normalizedPreview = `${t.sidebar.filePreview}: ${rawPreview.slice(7)}`;
               }
 
-              const previewText = normalizedPreview
-                ? isSelfLast
-                  ? `${t.common.youPrefix}: ${normalizedPreview}`
-                  : normalizedPreview
-                : t.sidebar.noMessagesYet;
+              const previewText = normalizedPreview || t.sidebar.noMessagesYet;
+              const peerReadTime = conv.peerLastReadAt
+                ? Date.parse(conv.peerLastReadAt)
+                : Number.NaN;
+              const lastMsgTime = conv.lastMessageAt
+                ? Date.parse(conv.lastMessageAt)
+                : Number.NaN;
+              const isLastReadByPeer =
+                isSelfLast &&
+                Number.isFinite(peerReadTime) &&
+                Number.isFinite(lastMsgTime) &&
+                peerReadTime >= lastMsgTime;
 
               const convTitle =
                 conv.peer?.displayName ||
@@ -454,14 +465,14 @@ export function ConversationSidebar({
                   : conv.title);
 
               return (
-                <li key={conv.id}>
+                <li key={conv.id} className="group">
                   <button
                     type="button"
                     onClick={() => onSelectConversation(conv.id)}
-                    className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors ${
+                    className={`flex w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors ${
                       selected
-                        ? 'bg-[var(--musey-bg-active)]'
-                        : 'hover:bg-[var(--musey-bg-hover)]'
+                        ? 'bg-[var(--musey-accent-soft)]'
+                        : 'hover:bg-[var(--musey-bg-hover)] active:bg-[var(--musey-bg-active)]'
                     }`}
                   >
                     <UserAvatar
@@ -469,10 +480,11 @@ export function ConversationSidebar({
                       avatarUrl={conv.avatarUrl}
                       isOnline={Boolean(conv.peer && onlineUserIds.has(conv.peer.id))}
                       size="md"
+                      className="!h-[52px] !w-[52px] !border-0"
                     />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 border-b border-[var(--musey-border)]/45 pb-2 group-last:border-b-0">
                       <div className="flex items-baseline justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1">
                           {conv.type === 'group' ? (
                             <Users
                               className="h-3.5 w-3.5 shrink-0 text-[var(--musey-accent)]"
@@ -484,15 +496,9 @@ export function ConversationSidebar({
                               aria-hidden="true"
                             />
                           ) : null}
-                          <span className="truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                          <span className="truncate text-[14px] font-semibold text-[var(--musey-text-primary)]">
                             {convTitle}
                           </span>
-                          {conv.isPinned ? (
-                            <Pin
-                              className="h-3 w-3 shrink-0 text-[var(--musey-accent)]"
-                              aria-label={t.chat.pinChat}
-                            />
-                          ) : null}
                           {conv.isMuted ? (
                             <BellOff
                               className="h-3 w-3 shrink-0 text-[var(--musey-text-muted)]"
@@ -500,24 +506,55 @@ export function ConversationSidebar({
                             />
                           ) : null}
                         </div>
-                        <span className="shrink-0 font-mono text-[11px] text-[var(--musey-text-muted)]">
-                          {formatChatTime(conv.lastMessageAt, locale)}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isSelfLast && conv.lastMessageAt && conv.type === 'direct' ? (
+                            isLastReadByPeer ? (
+                              <CheckCheck
+                                className="h-3.5 w-3.5 text-[var(--musey-accent)]"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Check
+                                className="h-3.5 w-3.5 text-[var(--musey-text-muted)]"
+                                aria-hidden="true"
+                              />
+                            )
+                          ) : null}
+                          <span className="font-mono text-[11px] text-[var(--musey-text-muted)]">
+                            {formatChatTime(conv.lastMessageAt, locale)}
+                          </span>
+                        </div>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <p className="truncate text-xs text-[var(--musey-text-secondary)]">
+                        <p className="truncate text-[13px] text-[var(--musey-text-secondary)]">
+                          {isSelfLast && normalizedPreview ? (
+                            <span className="text-[var(--musey-text-primary)]/80">
+                              {t.common.youPrefix}:{' '}
+                            </span>
+                          ) : null}
                           {previewText}
                         </p>
-                        {conv.unreadCount > 0 ? (
-                          <span
-                            aria-label={formatText(t.chat.unreadAria, {
-                              count: conv.unreadCount,
-                            })}
-                            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent)] px-1.5 font-mono text-[11px] font-bold text-white"
-                          >
-                            {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
-                          </span>
-                        ) : null}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {conv.unreadCount > 0 ? (
+                            <span
+                              aria-label={formatText(t.chat.unreadAria, {
+                                count: conv.unreadCount,
+                              })}
+                              className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-mono text-[11px] font-bold text-white ${
+                                conv.isMuted
+                                  ? 'bg-[var(--musey-text-muted)]/70'
+                                  : 'bg-[var(--musey-accent)]'
+                              }`}
+                            >
+                              {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                            </span>
+                          ) : conv.isPinned ? (
+                            <Pin
+                              className="h-3.5 w-3.5 text-[var(--musey-text-muted)]"
+                              aria-label={t.chat.pinChat}
+                            />
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   </button>

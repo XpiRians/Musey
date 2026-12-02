@@ -293,6 +293,15 @@ export interface TranslationDictionary {
     forwardMultipleSubtitle: string;
     forwardSearchPlaceholder: string;
     hiddenUserFallback: string;
+    slideLeftToCancel: string;
+    slideUpToLock: string;
+    holdToRecordTip: string;
+    pauseRecording: string;
+    resumeRecording: string;
+    playbackSpeedAria: string;
+    closePlayerAria: string;
+    moreReactionsAria: string;
+    tapToUnmute: string;
   };
   contacts: {
     title: string;

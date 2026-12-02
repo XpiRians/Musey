@@ -23,16 +23,17 @@ import {
   Mic,
   MoreHorizontal,
   Paperclip,
+  Pause,
   Pencil,
   Pin,
   PinOff,
+  Play,
   Plus,
   Reply,
   RotateCcw,
   Search,
   Send,
   Smile,
-  Square,
   Trash2,
   Unlock,
   Video,
@@ -93,14 +94,19 @@ import { ModalDialog } from '@/components/common/ModalDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { MediaLightboxModal } from './MediaLightboxModal';
 import { MessageAttachmentView } from './MessageAttachmentView';
-import { VideoNoteRecorder } from './VideoNoteRecorder';
+import type { ActiveVoicePlaybackControl } from './VoiceMessagePlayer';
 import type {
   RealtimeConnectionState,
   RealtimeMessageEvent,
   RealtimeMessageRecord,
 } from './types';
 
-const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '😮', '😢'];
+const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '🙏'];
+const EXTRA_REACTIONS = [
+  '🎉', '👏', '🤯', '🥰', '😎', '🤔',
+  '💯', '✨', '🚀', '🤝', '💔', '👀',
+  '🫡', '😇', '😴', '🥳', '⚡', '🌟',
+];
 
 interface ChatThreadPanelProps {
   conversation: ConversationSummary;
@@ -128,6 +134,14 @@ interface ChatThreadPanelProps {
   onOpenComments?: (post: MessageItem) => void;
   onOpenProfile?: (userId: string) => void;
   onSelectConversation?: (conversationId: string) => void;
+  onPeerTypingChange?: (isTyping: boolean) => void;
+  onVideoNoteStart?: (onRecorded: (file: File, durationMs: number) => void) => void;
+  onVideoNoteGesture?: (
+    cancelRatio: number,
+    lockRatio: number,
+    shouldLock: boolean,
+  ) => void;
+  onVideoNoteRelease?: (canceled: boolean) => void;
 }
 
 interface UiMessage extends MessageItem {
@@ -304,11 +318,16 @@ export function ChatThreadPanel({
   onOpenComments,
   onOpenProfile,
   onSelectConversation,
+  onPeerTypingChange,
+  onVideoNoteStart,
+  onVideoNoteGesture,
+  onVideoNoteRelease,
 }: ChatThreadPanelProps) {
   const { locale, t } = useI18n();
   const composerId = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -320,6 +339,10 @@ export function ChatThreadPanel({
   const lastTypingSentAtRef = useRef<number>(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const peerTypingTimerRef = useRef<number | null>(null);
+  const onPeerTypingChangeRef = useRef(onPeerTypingChange);
+  useEffect(() => {
+    onPeerTypingChangeRef.current = onPeerTypingChange;
+  }, [onPeerTypingChange]);
 
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -350,8 +373,26 @@ export function ChatThreadPanel({
   const [recording, setRecording] = useState(false);
   const [recordingDurationMs, setRecordingDurationMs] = useState(0);
   const [recordingLevel, setRecordingLevel] = useState(0);
+  const [voiceLocked, setVoiceLocked] = useState(false);
+  const [voiceCancelRatio, setVoiceCancelRatio] = useState(0);
   const [recordMode, setRecordMode] = useState<'voice' | 'video_note'>('voice');
-  const [videoNoteModalOpen, setVideoNoteModalOpen] = useState(false);
+  const [activeVoiceControl, setActiveVoiceControl] =
+    useState<ActiveVoicePlaybackControl | null>(null);
+  const [activeVoiceSender, setActiveVoiceSender] = useState<string>('');
+  const [popReactionKey, setPopReactionKey] = useState<string | null>(null);
+  const [emojiGridOpen, setEmojiGridOpen] = useState(false);
+  const [longPressingMsgId, setLongPressingMsgId] = useState<string | null>(null);
+
+  const voiceHoldRef = useRef<{
+    mode: 'voice' | 'video_note';
+    pointerId: number;
+    startX: number;
+    startY: number;
+    holdTimer: number | null;
+    started: boolean;
+    locked: boolean;
+    cancelRatio: number;
+  } | null>(null);
 
   const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
   const [replyingTo, setReplyingTo] = useState<UiMessage | null>(null);
@@ -385,6 +426,7 @@ export function ChatThreadPanel({
     startX: number;
     startY: number;
     lockedAxis: 'x' | 'y' | null;
+    vibratedSwipe: boolean;
     longPressTimer: number | null;
   } | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -861,12 +903,42 @@ export function ChatThreadPanel({
 
       if (data.isTyping) {
         setPeerTyping(true);
+        onPeerTypingChangeRef.current?.(true);
         peerTypingTimerRef.current = window.setTimeout(() => {
           setPeerTyping(false);
+          onPeerTypingChangeRef.current?.(false);
         }, 3500);
       } else {
         setPeerTyping(false);
+        onPeerTypingChangeRef.current?.(false);
       }
+    });
+
+    channel.on('broadcast', { event: 'reaction' }, ({ payload }) => {
+      const data = payload as {
+        messageId?: string;
+        actorId?: string;
+        reactions?: Array<{ emoji: string; count: number }>;
+      } | null;
+      if (!data?.messageId || !Array.isArray(data.reactions)) return;
+      if (data.actorId === currentUserId) return;
+      const incomingCounts = data.reactions;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== data.messageId) return m;
+          const prevMine = new Set(
+            m.reactions.filter((r) => r.reactedByMe).map((r) => r.emoji),
+          );
+          return {
+            ...m,
+            reactions: incomingCounts.map((item) => ({
+              emoji: item.emoji,
+              count: item.count,
+              reactedByMe: prevMine.has(item.emoji),
+            })),
+          };
+        }),
+      );
     });
 
     void syncSupabaseRealtimeAuth(supabase).then(() => {
@@ -1303,6 +1375,8 @@ export function ChatThreadPanel({
     setRecording(false);
     setRecordingLevel(0);
     setRecordingDurationMs(0);
+    setVoiceLocked(false);
+    setVoiceCancelRatio(0);
   };
 
   const handleStartVoiceRecording = async () => {
@@ -1489,14 +1563,72 @@ export function ChatThreadPanel({
   const handleToggleReaction = useCallback(
     async (messageId: string, emoji: string) => {
       setReactionPickerMsgId(null);
+      setPopReactionKey(`${messageId}:${emoji}`);
+      window.setTimeout(() => {
+        setPopReactionKey((prev) =>
+          prev === `${messageId}:${emoji}` ? null : prev,
+        );
+      }, 360);
+
+      let snapshot: MessageItem['reactions'] | null = null;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          snapshot = m.reactions;
+          const existing = m.reactions.find((r) => r.emoji === emoji);
+          let nextReactions: MessageItem['reactions'];
+          if (existing?.reactedByMe) {
+            nextReactions = m.reactions
+              .map((r) =>
+                r.emoji === emoji
+                  ? { ...r, count: Math.max(0, r.count - 1), reactedByMe: false }
+                  : r,
+              )
+              .filter((r) => r.count > 0);
+          } else if (existing) {
+            nextReactions = m.reactions.map((r) =>
+              r.emoji === emoji
+                ? { ...r, count: r.count + 1, reactedByMe: true }
+                : r,
+            );
+          } else {
+            nextReactions = [
+              ...m.reactions,
+              { emoji, count: 1, reactedByMe: true },
+            ];
+          }
+          return { ...m, reactions: nextReactions };
+        }),
+      );
+
       const res = await toggleReactionApi(conversation.id, messageId, emoji);
       if (res.ok) {
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, reactions: res.data } : m)),
         );
+        const ch = typingChannelRef.current;
+        if (ch) {
+          void ch.send({
+            type: 'broadcast',
+            event: 'reaction',
+            payload: {
+              messageId,
+              actorId: currentUserId,
+              reactions: res.data.map((r) => ({
+                emoji: r.emoji,
+                count: r.count,
+              })),
+            },
+          });
+        }
+      } else if (snapshot) {
+        const revertTo = snapshot;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, reactions: revertTo } : m)),
+        );
       }
     },
-    [conversation.id],
+    [conversation.id, currentUserId],
   );
 
   const handleCreateTopic = async (event: React.FormEvent) => {
@@ -1598,7 +1730,6 @@ export function ChatThreadPanel({
 
   const handleSendVideoNote = useCallback(
     async (file: File, durationMs: number) => {
-      setVideoNoteModalOpen(false);
       setComposerError(null);
       setSending(true);
       try {
@@ -1997,6 +2128,9 @@ export function ChatThreadPanel({
   const handleFormSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     await submitMessage(draft);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2099,42 +2233,41 @@ export function ChatThreadPanel({
           </p>
         </div>
       ) : null}
-      <div className="flex items-center justify-between gap-3 border-b border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-4 py-1.5 text-[11px] text-[var(--musey-text-muted)]">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${
-                realtimeState === 'connected'
-                  ? 'bg-[var(--musey-teal)]'
-                  : realtimeState === 'offline'
-                    ? 'bg-[var(--musey-danger)]'
-                    : 'bg-[var(--musey-amber)]'
-              }`}
-            />
-            {connectionLabel}
-          </span>
-
-          {peerTyping ? (
-            <span className="font-medium text-[var(--musey-accent)]">
-              {t.chat.typingIndicator}
-            </span>
-          ) : conversation.peer ? (
-            <span
-              className={
-                isPeerOnline
-                  ? 'font-medium text-[var(--musey-teal)]'
-                  : 'text-[var(--musey-text-muted)]'
-              }
-            >
-              {isPeerOnline ? t.chat.onlineStatus : t.chat.offlineStatus}
-            </span>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2">
-          {conversation.handle ? (
-            <span className="shrink-0 font-mono">@{conversation.handle}</span>
-          ) : null}
+      {realtimeState !== 'connected' || searchOpen || conversation.handle ? (
+        <div className="musey-glass flex min-h-8 items-center justify-between gap-3 border-b border-[var(--musey-border)]/60 px-3.5 py-1 text-[11px] text-[var(--musey-text-muted)] sm:px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {realtimeState !== 'connected' ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--musey-amber)]">
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    realtimeState === 'offline'
+                      ? 'bg-[var(--musey-danger)]'
+                      : 'bg-[var(--musey-amber)]'
+                  }`}
+                />
+                {connectionLabel}
+              </span>
+            ) : conversation.handle ? (
+              <span className="truncate font-mono">@{conversation.handle}</span>
+            ) : (
+              <span
+                className={
+                  peerTyping
+                    ? 'font-medium text-[var(--musey-accent)]'
+                    : isPeerOnline
+                      ? 'font-medium text-[var(--musey-teal)]'
+                      : 'text-[var(--musey-text-muted)]'
+                }
+              >
+                {peerTyping
+                  ? t.chat.typingIndicator
+                  : isPeerOnline
+                    ? t.chat.onlineStatus
+                    : t.chat.offlineStatus}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -2146,7 +2279,7 @@ export function ChatThreadPanel({
             }}
             aria-label={t.community.searchMessagesPlaceholder}
             title={t.community.searchMessagesPlaceholder}
-            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
               searchOpen
                 ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
                 : 'text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
@@ -2155,7 +2288,92 @@ export function ChatThreadPanel({
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
-      </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label={t.community.searchMessagesPlaceholder}
+          title={t.community.searchMessagesPlaceholder}
+          className="musey-glass absolute top-2 right-3 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--musey-text-muted)] opacity-75 shadow-sm ring-1 ring-white/15 transition-opacity hover:opacity-100 hover:text-[var(--musey-text-primary)]"
+        >
+          <Search className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+
+      {activeVoiceControl ? (
+        <div className="musey-glass musey-spring-in flex items-center gap-2.5 border-b border-[var(--musey-border)]/70 px-3.5 py-1.5 sm:px-5">
+          <button
+            type="button"
+            onClick={activeVoiceControl.togglePlay}
+            aria-label={
+              activeVoiceControl.playing ? t.chat.pauseVoice : t.chat.playVoice
+            }
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow-xs transition-transform active:scale-95"
+          >
+            {activeVoiceControl.playing ? (
+              <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            ) : (
+              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            )}
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="truncate font-semibold text-[var(--musey-text-primary)]">
+                {activeVoiceSender || t.chat.voiceMessageLabel}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-[var(--musey-text-muted)]">
+                {formatDurationMs(activeVoiceControl.currentMs)} /{' '}
+                {formatDurationMs(activeVoiceControl.durationMs)}
+              </span>
+            </div>
+            <div
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width > 0) {
+                  activeVoiceControl.seekRatio(
+                    (e.clientX - rect.left) / rect.width,
+                  );
+                }
+              }}
+              className="mt-1 h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-[var(--musey-border-strong)]"
+            >
+              <div
+                style={{
+                  width: `${
+                    activeVoiceControl.durationMs > 0
+                      ? Math.min(
+                          100,
+                          (activeVoiceControl.currentMs /
+                            activeVoiceControl.durationMs) *
+                            100,
+                        )
+                      : 0
+                  }%`,
+                }}
+                className="h-full rounded-full bg-[var(--musey-accent)] transition-[width] duration-75"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={activeVoiceControl.cycleSpeed}
+            aria-label={formatText(t.chat.playbackSpeedAria, {
+              speed: String(activeVoiceControl.speed),
+            })}
+            className="inline-flex h-6 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent-soft)] px-2 font-mono text-[11px] font-bold text-[var(--musey-accent)] hover:opacity-85 active:scale-95"
+          >
+            {activeVoiceControl.speed}x
+          </button>
+          <button
+            type="button"
+            onClick={activeVoiceControl.close}
+            aria-label={t.chat.closePlayerAria}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--musey-text-muted)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       {searchOpen ? (
         <div className="flex items-center gap-2 border-b border-[var(--musey-border)] bg-[var(--musey-bg-surface)] px-4 py-2">
@@ -2478,19 +2696,43 @@ export function ChatThreadPanel({
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex max-w-3xl flex-col gap-2">
+          <div className="mx-auto flex max-w-3xl flex-col gap-[2px]">
             {messages.map((msg, idx) => {
               const isOwn =
                 !isChannel && msg.senderId === currentUserId;
               const isChannelPost =
                 isChannel || msg.authorDisplayMode === 'channel';
               const dateObj = new Date(msg.createdAt);
+              const msgMs = dateObj.getTime();
               const dayKey = dateObj.toDateString();
-              const prevDayKey =
-                idx > 0
-                  ? new Date(messages[idx - 1].createdAt).toDateString()
-                  : null;
+              const prevMsg = idx > 0 ? messages[idx - 1] : null;
+              const nextMsg =
+                idx < messages.length - 1 ? messages[idx + 1] : null;
+              const prevDayKey = prevMsg
+                ? new Date(prevMsg.createdAt).toDateString()
+                : null;
+              const nextDayKey = nextMsg
+                ? new Date(nextMsg.createdAt).toDateString()
+                : null;
               const showDayDivider = dayKey !== prevDayKey;
+
+              const sameSenderAsPrev =
+                Boolean(prevMsg) &&
+                !showDayDivider &&
+                prevMsg!.senderId === msg.senderId &&
+                (prevMsg!.authorDisplayMode ?? 'user') ===
+                  (msg.authorDisplayMode ?? 'user') &&
+                Math.abs(msgMs - Date.parse(prevMsg!.createdAt)) <= 300_000;
+              const sameSenderAsNext =
+                Boolean(nextMsg) &&
+                dayKey === nextDayKey &&
+                nextMsg!.senderId === msg.senderId &&
+                (nextMsg!.authorDisplayMode ?? 'user') ===
+                  (msg.authorDisplayMode ?? 'user') &&
+                Math.abs(Date.parse(nextMsg!.createdAt) - msgMs) <= 300_000;
+
+              const isFirstInGroup = !sameSenderAsPrev;
+              const isLastInGroup = !sameSenderAsNext;
 
               const isPinnedMsg = conversation.pinnedMessageId === msg.id;
               const isSettled =
@@ -2508,25 +2750,136 @@ export function ChatThreadPanel({
               const isHighlighted = highlightedMsgId === msg.id;
               const bubbleStyle = appearance?.bubbleStyle ?? 'glass';
 
+              const isFramelessMedia =
+                !msg.body &&
+                !msg.replyPreview &&
+                !msg.forwardedFromUserId &&
+                !msg.forwardedFromName &&
+                !msg.forwardedFromConversation &&
+                msg.attachments.length === 1 &&
+                (msg.attachments[0]?.kind === 'video_note' ||
+                  msg.attachments[0]?.kind === 'image');
+
+              const statusNode = (
+                <span className="inline-flex items-center gap-1 font-mono text-[10px]">
+                  {isChannelPost ? (
+                    <span className="mr-0.5 inline-flex items-center gap-0.5">
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                      <span>{msg.viewsCount ?? 0}</span>
+                    </span>
+                  ) : null}
+                  {isPinnedMsg ? (
+                    <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  ) : null}
+                  {msg.isEdited ? <span>{t.chat.editedBadge}</span> : null}
+                  <span>{timeFormatter.format(dateObj)}</span>
+                  {isOwn && !isCommunity ? (
+                    msg.deliveryState === 'sending' ? (
+                      <span
+                        className="inline-flex items-center"
+                        aria-label={t.chat.sendingStatus}
+                      >
+                        <Clock className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    ) : msg.deliveryState === 'failed' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          submitMessage(
+                            msg.body ?? '',
+                            msg.clientNonce ?? undefined,
+                            msg.retryAttachmentIds &&
+                              msg.retryAttachmentIds.length > 0
+                              ? {
+                                  kind: msg.retryKind ?? 'media',
+                                  attachmentIds: msg.retryAttachmentIds,
+                                  optimisticAttachments: msg.attachments,
+                                }
+                              : undefined,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-semibold text-white underline"
+                      >
+                        <AlertCircle className="h-3 w-3" aria-hidden="true" />
+                        {t.common.retry}
+                      </button>
+                    ) : (() => {
+                      const msgTime = Date.parse(msg.createdAt);
+                      const isReadByPeer =
+                        Number.isFinite(peerReadTime) &&
+                        Number.isFinite(msgTime) &&
+                        peerReadTime >= msgTime;
+                      const isDeliveredByPeer =
+                        isReadByPeer ||
+                        (Number.isFinite(peerDeliveredTime) &&
+                          Number.isFinite(msgTime) &&
+                          peerDeliveredTime >= msgTime);
+
+                      return (
+                        <span
+                          className="inline-flex items-center"
+                          title={
+                            isReadByPeer
+                              ? t.chat.readStatus
+                              : isDeliveredByPeer
+                                ? t.chat.deliveredStatus
+                                : t.chat.sentStatus
+                          }
+                          aria-label={
+                            isReadByPeer
+                              ? t.chat.readStatus
+                              : isDeliveredByPeer
+                                ? t.chat.deliveredStatus
+                                : t.chat.sentStatus
+                          }
+                        >
+                          {isReadByPeer ? (
+                            <CheckCheck
+                              className="h-3.5 w-3.5 text-cyan-200"
+                              aria-hidden="true"
+                            />
+                          ) : isDeliveredByPeer ? (
+                            <CheckCheck
+                              className="h-3.5 w-3.5 opacity-75"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </span>
+                      );
+                    })()
+                  ) : null}
+                </span>
+              );
+
               return (
                 <div
                   key={msg.id}
                   id={`msg-${msg.id}`}
-                  className={`flex flex-col gap-2 rounded-2xl transition-all duration-300 ${
+                  className={`musey-msg-in flex flex-col rounded-2xl transition-colors duration-300 ${
+                    isFirstInGroup && idx > 0 ? 'mt-1.5' : ''
+                  } ${
                     isHighlighted
-                      ? 'bg-[var(--musey-accent-soft)] ring-2 ring-[var(--musey-accent)] p-1'
+                      ? 'bg-[var(--musey-accent-soft)] p-1 ring-2 ring-[var(--musey-accent)]'
                       : ''
                   }`}
                 >
                   {showDayDivider ? (
                     <div className="my-2 flex justify-center">
-                      <span className="musey-glass rounded-full border border-[var(--musey-border)] px-3 py-1 font-mono text-[11px] text-[var(--musey-text-muted)]">
+                      <span className="musey-glass rounded-full border border-[var(--musey-border)]/70 px-3 py-1 font-mono text-[11px] text-[var(--musey-text-muted)] shadow-xs">
                         {dayFormatter.format(dateObj)}
                       </span>
                     </div>
                   ) : null}
 
                   <div
+                    onContextMenu={(e) => {
+                      if (!isSettled || selectionMode) return;
+                      e.preventDefault();
+                      setEmojiGridOpen(false);
+                      setActionMenuMsg(msg);
+                    }}
                     onTouchStart={(e) => {
                       if (!isSettled || selectionMode) return;
                       const touch = e.touches[0];
@@ -2536,14 +2889,21 @@ export function ChatThreadPanel({
                           touchGestureRef.current.longPressTimer,
                         );
                       }
+                      setLongPressingMsgId(msg.id);
                       const timer = window.setTimeout(() => {
+                        setLongPressingMsgId(null);
+                        setEmojiGridOpen(false);
+                        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                          navigator.vibrate(10);
+                        }
                         setActionMenuMsg(msg);
-                      }, 430);
+                      }, 370);
                       touchGestureRef.current = {
                         msgId: msg.id,
                         startX: touch.clientX,
                         startY: touch.clientY,
                         lockedAxis: null,
+                        vibratedSwipe: false,
                         longPressTimer: timer,
                       };
                     }}
@@ -2554,21 +2914,28 @@ export function ChatThreadPanel({
                       if (!touch) return;
                       const dx = touch.clientX - g.startX;
                       const dy = touch.clientY - g.startY;
-                      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
                         if (g.longPressTimer) {
                           window.clearTimeout(g.longPressTimer);
                           g.longPressTimer = null;
                         }
+                        setLongPressingMsgId(null);
                       }
                       if (!g.lockedAxis) {
-                        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
                           g.lockedAxis = 'x';
-                        } else if (Math.abs(dy) > 12) {
+                        } else if (Math.abs(dy) > 10) {
                           g.lockedAxis = 'y';
                         }
                       }
-                      if (g.lockedAxis === 'x' && dx > 0 && !isChannelPost) {
-                        const clamped = Math.min(72, dx * 0.75);
+                      if (g.lockedAxis === 'x' && dx < 0 && !isChannelPost) {
+                        const clamped = Math.max(-70, dx * 0.72);
+                        if (clamped <= -44 && !g.vibratedSwipe) {
+                          g.vibratedSwipe = true;
+                          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                            navigator.vibrate(10);
+                          }
+                        }
                         setSwipeState({ msgId: msg.id, offsetX: clamped });
                       }
                     }}
@@ -2578,10 +2945,20 @@ export function ChatThreadPanel({
                         window.clearTimeout(g.longPressTimer);
                       }
                       touchGestureRef.current = null;
-                      if (isSwiping && swipeOffset >= 48 && !isChannelPost) {
+                      setLongPressingMsgId(null);
+                      if (isSwiping && swipeOffset <= -44 && !isChannelPost) {
                         setEditingMessage(null);
                         setReplyingTo(msg);
                       }
+                      setSwipeState(null);
+                    }}
+                    onTouchCancel={() => {
+                      const g = touchGestureRef.current;
+                      if (g?.longPressTimer) {
+                        window.clearTimeout(g.longPressTimer);
+                      }
+                      touchGestureRef.current = null;
+                      setLongPressingMsgId(null);
                       setSwipeState(null);
                     }}
                     onClick={() => {
@@ -2594,17 +2971,17 @@ export function ChatThreadPanel({
                         });
                       }
                     }}
-                    className={`group relative flex flex-col ${
+                    className={`musey-no-callout group relative flex flex-col ${
                       isOwn ? 'items-end' : 'items-start'
                     }`}
                   >
-                    {isSwiping && swipeOffset > 10 ? (
+                    {isSwiping && swipeOffset < -8 ? (
                       <div
                         style={{
-                          opacity: Math.min(1, swipeOffset / 48),
-                          transform: `scale(${Math.min(1, 0.65 + swipeOffset / 120)})`,
+                          opacity: Math.min(1, Math.abs(swipeOffset) / 44),
+                          transform: `scale(${Math.min(1.08, 0.65 + Math.abs(swipeOffset) / 110)})`,
                         }}
-                        className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 rounded-full bg-[var(--musey-accent)] p-2 text-white shadow-lg"
+                        className="pointer-events-none absolute top-1/2 right-1 -translate-y-1/2 rounded-full bg-[var(--musey-accent)] p-2 text-white shadow-lg"
                       >
                         <Reply className="h-4 w-4" aria-hidden="true" />
                       </div>
@@ -2612,32 +2989,44 @@ export function ChatThreadPanel({
 
                     <div
                       style={
-                        swipeOffset > 0
-                          ? { transform: `translateX(${swipeOffset}px)` }
+                        swipeOffset < 0
+                          ? { transform: `translateX(${swipeOffset}px)`, transition: 'none' }
                           : undefined
                       }
-                      className={`max-w-[85%] rounded-3xl px-3.5 py-2.5 text-sm transition-transform duration-150 sm:max-w-[70%] ${
+                      className={`max-w-[85%] rounded-2xl text-[14px] transition-transform duration-200 sm:max-w-[70%] ${
+                        longPressingMsgId === msg.id ? 'scale-[0.985]' : ''
+                      } ${
                         isSelectedForFwd
                           ? 'ring-2 ring-[var(--musey-accent)]'
                           : ''
                       } ${
-                        msg.kind === 'video_note' && !msg.body
-                          ? 'bg-transparent p-1 shadow-none'
-                          : isOwn
-                            ? bubbleStyle === 'classic'
-                              ? 'rounded-br-md bg-[var(--musey-accent)] text-white shadow-md'
-                              : bubbleStyle === 'minimal'
-                                ? 'rounded-br-md border border-[var(--musey-accent)]/50 bg-[var(--musey-accent-soft)] text-[var(--musey-text-primary)]'
-                                : 'rounded-br-md bg-[var(--musey-accent)]/90 text-white shadow-lg ring-1 ring-white/25 backdrop-blur-md'
-                            : bubbleStyle === 'classic'
-                              ? 'rounded-bl-md border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] text-[var(--musey-text-primary)] shadow-xs'
-                              : bubbleStyle === 'minimal'
-                                ? 'rounded-bl-md border border-[var(--musey-border-strong)] bg-transparent text-[var(--musey-text-primary)]'
-                                : 'musey-glass rounded-bl-md border border-[var(--musey-border-strong)] text-[var(--musey-text-primary)] shadow-md'
+                        isFramelessMedia
+                          ? 'bg-transparent p-0 shadow-none'
+                          : `${
+                              msg.attachments.length > 0 && !msg.body
+                                ? 'p-1.5'
+                                : 'px-3 py-2'
+                            } ${
+                              isOwn
+                                ? `${isLastInGroup ? 'musey-tail-own' : ''} ${
+                                    bubbleStyle === 'classic'
+                                      ? 'bg-[var(--musey-accent)] text-white shadow-sm'
+                                      : bubbleStyle === 'minimal'
+                                        ? 'border border-[var(--musey-accent)]/45 bg-[var(--musey-accent-soft)] text-[var(--musey-text-primary)]'
+                                        : 'bg-[var(--musey-accent)]/90 text-white shadow-md ring-1 ring-white/20 backdrop-blur-md'
+                                  }`
+                                : `${isLastInGroup ? 'musey-tail-peer' : ''} ${
+                                    bubbleStyle === 'classic'
+                                      ? 'bg-[var(--musey-bg-surface)] text-[var(--musey-text-primary)] shadow-xs'
+                                      : bubbleStyle === 'minimal'
+                                        ? 'border border-[var(--musey-border-strong)] bg-transparent text-[var(--musey-text-primary)]'
+                                        : 'musey-glass border border-[var(--musey-border)]/70 text-[var(--musey-text-primary)] shadow-sm'
+                                  }`
+                            }`
                       }`}
                     >
-                      {isChannelPost ? (
-                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--musey-accent)]">
+                      {isChannelPost && isFirstInGroup ? (
+                        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--musey-accent)]">
                           <span>{conversation.title}</span>
                           {conversation.handle ? (
                             <span className="font-mono font-normal opacity-80">
@@ -2645,7 +3034,7 @@ export function ChatThreadPanel({
                             </span>
                           ) : null}
                         </div>
-                      ) : isGroup && !isOwn && senderLabel ? (
+                      ) : isGroup && !isOwn && senderLabel && isFirstInGroup ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -2684,7 +3073,7 @@ export function ChatThreadPanel({
                               );
                             }
                           }}
-                          className={`mb-1.5 flex max-w-full items-center gap-1.5 rounded-xl px-1.5 py-0.5 text-left text-[11px] font-medium transition-opacity hover:opacity-85 ${
+                          className={`mb-1 flex max-w-full items-center gap-1.5 rounded-xl px-1.5 py-0.5 text-left text-[11px] font-medium transition-opacity hover:opacity-85 ${
                             isOwn
                               ? 'bg-black/15 text-white/95'
                               : 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
@@ -2730,7 +3119,7 @@ export function ChatThreadPanel({
                             e.stopPropagation();
                             jumpToMessage(msg.replyPreview!.id);
                           }}
-                          className={`mb-2 block w-full rounded-xl border-l-2 px-2.5 py-1.5 text-left text-xs transition-opacity hover:opacity-90 ${
+                          className={`mb-1.5 block w-full rounded-xl border-l-2 px-2.5 py-1 text-left text-xs transition-opacity hover:opacity-90 ${
                             isOwn
                               ? 'border-white/75 bg-black/18 text-white/95'
                               : 'border-[var(--musey-accent)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)]'
@@ -2754,8 +3143,8 @@ export function ChatThreadPanel({
 
                       {msg.attachments.length > 0 ? (
                         <div
-                          className={`flex flex-col gap-2 ${
-                            msg.body ? 'mb-2' : ''
+                          className={`flex flex-col gap-1.5 ${
+                            msg.body ? 'mb-1.5' : ''
                           }`}
                         >
                           {msg.attachments.map((att) => (
@@ -2763,122 +3152,48 @@ export function ChatThreadPanel({
                               key={att.id}
                               attachment={att}
                               isOwn={isOwn}
+                              compactTimestamp={
+                                isFramelessMedia ? statusNode : undefined
+                              }
                               onOpenLightbox={(target) =>
                                 setLightboxAttId(target.id)
                               }
                               onDownload={handleDownloadAttachment}
+                              onVoicePlaybackChange={(ctrl) => {
+                                setActiveVoiceControl(ctrl);
+                                if (ctrl) {
+                                  setActiveVoiceSender(senderLabel);
+                                }
+                              }}
                             />
                           ))}
                         </div>
                       ) : null}
 
                       {msg.body ? (
-                        <p className="whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.body}
-                        </p>
-                      ) : null}
-
-                      <div
-                        className={`mt-1 flex items-center justify-end gap-1.5 font-mono text-[10px] ${
-                          isOwn
-                            ? 'text-white/80'
-                            : 'text-[var(--musey-text-muted)]'
-                        }`}
-                      >
-                        {isChannelPost ? (
-                          <span className="mr-1 inline-flex items-center gap-1">
-                            <Eye className="h-3 w-3" aria-hidden="true" />
-                            <span>{msg.viewsCount ?? 0}</span>
+                        <div className="whitespace-pre-wrap break-words leading-snug">
+                          <span>{msg.body}</span>
+                          <span
+                            className={`float-right mt-1.5 ml-2.5 inline-flex items-center gap-1 select-none ${
+                              isOwn
+                                ? 'text-white/80'
+                                : 'text-[var(--musey-text-muted)]'
+                            }`}
+                          >
+                            {statusNode}
                           </span>
-                        ) : null}
-                        {isPinnedMsg ? (
-                          <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                        ) : null}
-                        {msg.isEdited ? (
-                          <span>{t.chat.editedBadge}</span>
-                        ) : null}
-                        <span>{timeFormatter.format(dateObj)}</span>
-                        {isOwn && !isCommunity ? (
-                          msg.deliveryState === 'sending' ? (
-                            <span
-                              className="inline-flex items-center gap-0.5"
-                              aria-label={t.chat.sendingStatus}
-                            >
-                              <Clock className="h-3 w-3" aria-hidden="true" />
-                            </span>
-                          ) : msg.deliveryState === 'failed' ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                submitMessage(
-                                  msg.body ?? '',
-                                  msg.clientNonce ?? undefined,
-                                  msg.retryAttachmentIds &&
-                                    msg.retryAttachmentIds.length > 0
-                                    ? {
-                                        kind: msg.retryKind ?? 'media',
-                                        attachmentIds: msg.retryAttachmentIds,
-                                        optimisticAttachments: msg.attachments,
-                                      }
-                                    : undefined,
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded bg-black/20 px-1.5 py-0.5 text-[10px] font-semibold text-white underline"
-                            >
-                              <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                              {t.common.retry}
-                            </button>
-                          ) : (() => {
-                            const msgTime = Date.parse(msg.createdAt);
-                            const isReadByPeer =
-                              Number.isFinite(peerReadTime) &&
-                              Number.isFinite(msgTime) &&
-                              peerReadTime >= msgTime;
-                            const isDeliveredByPeer =
-                              isReadByPeer ||
-                              (Number.isFinite(peerDeliveredTime) &&
-                                Number.isFinite(msgTime) &&
-                                peerDeliveredTime >= msgTime);
-
-                            return (
-                              <span
-                                className="inline-flex items-center gap-0.5"
-                                title={
-                                  isReadByPeer
-                                    ? t.chat.readStatus
-                                    : isDeliveredByPeer
-                                      ? t.chat.deliveredStatus
-                                      : t.chat.sentStatus
-                                }
-                                aria-label={
-                                  isReadByPeer
-                                    ? t.chat.readStatus
-                                    : isDeliveredByPeer
-                                      ? t.chat.deliveredStatus
-                                      : t.chat.sentStatus
-                                }
-                              >
-                                {isReadByPeer ? (
-                                  <CheckCheck
-                                    className="h-3.5 w-3.5 text-cyan-200"
-                                    aria-hidden="true"
-                                  />
-                                ) : isDeliveredByPeer ? (
-                                  <CheckCheck
-                                    className="h-3.5 w-3.5 text-white/75"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Check
-                                    className="h-3 w-3"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </span>
-                            );
-                          })()
-                        ) : null}
-                      </div>
+                        </div>
+                      ) : !isFramelessMedia ? (
+                        <div
+                          className={`mt-1 flex items-center justify-end ${
+                            isOwn
+                              ? 'text-white/80'
+                              : 'text-[var(--musey-text-muted)]'
+                          }`}
+                        >
+                          {statusNode}
+                        </div>
+                      ) : null}
                     </div>
 
                     {msg.reactions.length > 0 ? (
@@ -2893,9 +3208,13 @@ export function ChatThreadPanel({
                             onClick={() =>
                               void handleToggleReaction(msg.id, rx.emoji)
                             }
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors ${
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-all active:scale-95 ${
+                              popReactionKey === `${msg.id}:${rx.emoji}`
+                                ? 'musey-reaction-pop'
+                                : ''
+                            } ${
                               rx.reactedByMe
-                                ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)] font-semibold'
+                                ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] font-semibold text-[var(--musey-accent)]'
                                 : 'border-[var(--musey-border)] bg-[var(--musey-bg-surface)] text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)]'
                             }`}
                           >
@@ -3262,47 +3581,64 @@ export function ChatThreadPanel({
                     : t.apiErrors.FORBIDDEN}
             </div>
           ) : recording ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--musey-danger)]/50 bg-[var(--musey-danger-soft)] px-3.5 py-2.5">
+            <div className="musey-spring-in flex items-center justify-between gap-2.5 rounded-full bg-[var(--musey-bg-elevated)]/95 px-3 py-1.5 shadow-md ring-1 ring-white/15">
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   aria-hidden="true"
-                  className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-[var(--musey-danger)]"
+                  className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500"
                 />
-                <span className="truncate text-xs font-semibold text-[var(--musey-danger)]">
-                  {t.chat.recordingActive}
-                </span>
                 <span className="font-mono text-xs font-semibold text-[var(--musey-text-primary)]">
                   {formatDurationMs(recordingDurationMs)}
                 </span>
                 <div
                   aria-hidden="true"
-                  className="hidden h-2 w-20 overflow-hidden rounded-full bg-[var(--musey-border)] sm:block"
+                  className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-[var(--musey-border)] sm:block"
                 >
                   <div
                     style={{ width: `${recordingLevel}%` }}
-                    className="h-full rounded-full bg-[var(--musey-danger)] transition-all duration-100"
+                    className="h-full rounded-full bg-rose-500 transition-all duration-100"
                   />
                 </div>
+                {!voiceLocked ? (
+                  <span
+                    className={`truncate text-[11px] font-medium ${
+                      voiceCancelRatio > 0.65
+                        ? 'text-rose-400'
+                        : 'text-[var(--musey-text-muted)]'
+                    }`}
+                  >
+                    {t.chat.slideLeftToCancel}
+                  </span>
+                ) : null}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                {!voiceLocked ? (
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLocked(true)}
+                    aria-label={t.chat.slideUpToLock}
+                    title={t.chat.slideUpToLock}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[var(--musey-text-secondary)] hover:text-[var(--musey-accent)]"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={handleCancelVoiceRecording}
                   aria-label={t.chat.cancelRecording}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-surface)] px-3 text-xs font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.common.cancel}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleStopVoiceRecording}
-                  aria-label={t.chat.stopRecording}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--musey-danger)] px-3 text-xs font-semibold text-white hover:opacity-90"
+                  aria-label={t.chat.sendMessage}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow hover:opacity-95"
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span>{t.chat.stopRecording}</span>
+                  <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -3310,7 +3646,7 @@ export function ChatThreadPanel({
             <form
               ref={formRef}
               onSubmit={handleFormSubmit}
-              className="flex items-end gap-2"
+              className="flex items-end gap-1.5 sm:gap-2"
             >
               <div ref={attachMenuRef} className="relative shrink-0">
                 <button
@@ -3320,20 +3656,20 @@ export function ChatThreadPanel({
                   aria-haspopup="menu"
                   aria-label={t.chat.attachButton}
                   onClick={() => setAttachMenuOpen((prev) => !prev)}
-                  className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     attachMenuOpen
-                      ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                      : 'border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
+                      ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                      : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
                   }`}
                 >
-                  <Paperclip className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <Paperclip className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 {attachMenuOpen ? (
                   <div
                     role="menu"
                     aria-label={t.chat.attachMenuLabel}
-                    className="absolute bottom-13 left-0 z-20 w-52 rounded-2xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-surface)] p-1.5 shadow-xl"
+                    className="musey-glass-strong musey-spring-in absolute bottom-12 left-0 z-20 w-52 rounded-2xl border border-[var(--musey-border-strong)] p-1.5 shadow-xl"
                   >
                     <button
                       type="button"
@@ -3405,7 +3741,7 @@ export function ChatThreadPanel({
                       : [];
                   if (suggestions.length === 0) return null;
                   return (
-                    <div className="absolute right-0 bottom-full left-0 z-20 mb-2 overflow-hidden rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] shadow-lg">
+                    <div className="musey-glass-strong absolute right-0 bottom-full left-0 z-20 mb-2 overflow-hidden rounded-2xl border border-[var(--musey-border)] shadow-lg">
                       {suggestions.map((member) => (
                         <button
                           key={member.userId}
@@ -3435,6 +3771,7 @@ export function ChatThreadPanel({
                   {t.chat.composerLabel}
                 </label>
                 <textarea
+                  ref={textareaRef}
                   id={composerId}
                   rows={1}
                   value={draft}
@@ -3447,6 +3784,9 @@ export function ChatThreadPanel({
                     }
                   }}
                   onChange={(e) => {
+                    const el = e.currentTarget;
+                    el.style.height = 'auto';
+                    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
                     const nextVal = e.target.value;
                     setDraft(nextVal);
                     if (!nextVal.trim()) {
@@ -3477,37 +3817,23 @@ export function ChatThreadPanel({
                   }}
                   onKeyDown={handleKeyDown}
                   placeholder={t.chat.composerPlaceholder}
-                  className="block max-h-32 min-h-11 w-full resize-none rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--musey-text-primary)] placeholder:text-[var(--musey-text-muted)] focus:border-[var(--musey-accent)]"
+                  className="block max-h-[120px] min-h-10 w-full resize-none rounded-2xl bg-[var(--musey-bg-elevated)]/90 px-3.5 py-2 text-[15px] leading-snug text-[var(--musey-text-primary)] placeholder:text-[var(--musey-text-muted)] focus:ring-2 focus:ring-[var(--musey-accent)]/40 focus:outline-none"
                 />
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              {canSendMessage ? (
                 <button
-                  type="button"
-                  onClick={() =>
-                    setRecordMode((prev) =>
-                      prev === 'voice' ? 'video_note' : 'voice',
-                    )
-                  }
-                  aria-label={
-                    recordMode === 'voice'
-                      ? t.chat.switchToVideoNote
-                      : t.chat.switchToVoice
-                  }
-                  title={
-                    recordMode === 'voice'
-                      ? t.chat.switchToVideoNote
-                      : t.chat.switchToVoice
-                  }
-                  className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-muted)] transition-colors hover:text-[var(--musey-accent)]"
+                  type="submit"
+                  aria-label={t.chat.sendMessage}
+                  className="musey-spring-in inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--musey-accent)] text-white shadow-md transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
                 >
-                  {recordMode === 'voice' ? (
-                    <Video className="h-4 w-4" aria-hidden="true" />
+                  {sending ? (
+                    <Loader2 className="h-[18px] w-[18px] animate-spin" aria-hidden="true" />
                   ) : (
-                    <Mic className="h-4 w-4" aria-hidden="true" />
+                    <Send className="h-[18px] w-[18px]" aria-hidden="true" />
                   )}
                 </button>
-
+              ) : (
                 <button
                   type="button"
                   disabled={
@@ -3516,44 +3842,135 @@ export function ChatThreadPanel({
                     (recordMode === 'video_note' && !canSendMedia) ||
                     stagedAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
                   }
-                  onClick={() => {
-                    if (recordMode === 'video_note') {
-                      setVideoNoteModalOpen(true);
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 && e.pointerType === 'mouse') return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    const modeSnapshot = recordMode;
+                    const timer = window.setTimeout(() => {
+                      const hold = voiceHoldRef.current;
+                      if (!hold) return;
+                      hold.started = true;
+                      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                        navigator.vibrate(12);
+                      }
+                      if (modeSnapshot === 'video_note') {
+                        onVideoNoteStart?.((file, durMs) =>
+                          void handleSendVideoNote(file, durMs),
+                        );
+                      } else {
+                        void handleStartVoiceRecording();
+                      }
+                    }, 210);
+                    voiceHoldRef.current = {
+                      mode: modeSnapshot,
+                      pointerId: e.pointerId,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      holdTimer: timer,
+                      started: false,
+                      locked: false,
+                      cancelRatio: 0,
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    const hold = voiceHoldRef.current;
+                    if (!hold || hold.pointerId !== e.pointerId) return;
+                    if (!hold.started || hold.locked) return;
+                    const dx = e.clientX - hold.startX;
+                    const dy = e.clientY - hold.startY;
+                    const cancelRatio = Math.min(1, Math.max(0, -dx / 92));
+                    const lockRatio = Math.min(1, Math.max(0, -dy / 68));
+                    const shouldLock = lockRatio >= 1;
+                    hold.cancelRatio = cancelRatio;
+                    if (shouldLock) {
+                      hold.locked = true;
+                      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                        navigator.vibrate(10);
+                      }
+                    }
+                    if (hold.mode === 'video_note') {
+                      onVideoNoteGesture?.(cancelRatio, lockRatio, shouldLock);
                     } else {
-                      void handleStartVoiceRecording();
+                      setVoiceCancelRatio(cancelRatio);
+                      if (shouldLock) {
+                        setVoiceLocked(true);
+                      }
                     }
                   }}
+                  onPointerUp={(e) => {
+                    const hold = voiceHoldRef.current;
+                    voiceHoldRef.current = null;
+                    if (
+                      e.currentTarget.hasPointerCapture(e.pointerId)
+                    ) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    if (!hold) return;
+                    if (hold.holdTimer) {
+                      window.clearTimeout(hold.holdTimer);
+                    }
+                    if (!hold.started) {
+                      setRecordMode((prev) =>
+                        prev === 'voice' ? 'video_note' : 'voice',
+                      );
+                      return;
+                    }
+                    if (hold.locked) return;
+                    const canceled = hold.cancelRatio > 0.65;
+                    if (hold.mode === 'video_note') {
+                      onVideoNoteRelease?.(canceled);
+                    } else if (canceled) {
+                      handleCancelVoiceRecording();
+                    } else {
+                      handleStopVoiceRecording();
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    const hold = voiceHoldRef.current;
+                    voiceHoldRef.current = null;
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    if (!hold) return;
+                    if (hold.holdTimer) window.clearTimeout(hold.holdTimer);
+                    if (hold.started && !hold.locked) {
+                      if (hold.mode === 'video_note') {
+                        onVideoNoteRelease?.(true);
+                      } else {
+                        handleCancelVoiceRecording();
+                      }
+                    }
+                  }}
+                  title={t.chat.holdToRecordTip}
                   aria-label={
                     recordMode === 'video_note'
                       ? t.chat.recordVideoNote
                       : t.chat.recordVoice
                   }
-                  className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`relative inline-flex h-10 w-10 shrink-0 touch-none items-center justify-center rounded-full transition-all duration-200 active:scale-90 disabled:cursor-not-allowed disabled:opacity-50 ${
                     recordMode === 'video_note'
-                      ? 'border-[var(--musey-accent)]/50 bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                      : 'border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
+                      ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)] ring-1 ring-[var(--musey-accent)]/40'
+                      : 'bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
                   }`}
                 >
-                  {recordMode === 'video_note' ? (
-                    <Video className="h-[18px] w-[18px]" aria-hidden="true" />
-                  ) : (
-                    <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
-                  )}
+                  <Mic
+                    className={`absolute h-[19px] w-[19px] transition-all duration-200 ${
+                      recordMode === 'voice'
+                        ? 'scale-100 rotate-0 opacity-100'
+                        : 'scale-50 -rotate-45 opacity-0'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <Video
+                    className={`absolute h-[19px] w-[19px] transition-all duration-200 ${
+                      recordMode === 'video_note'
+                        ? 'scale-100 rotate-0 opacity-100'
+                        : 'scale-50 rotate-45 opacity-0'
+                    }`}
+                    aria-hidden="true"
+                  />
                 </button>
-              </div>
-
-              <button
-                type="submit"
-                disabled={!canSendMessage}
-                aria-label={t.chat.sendMessage}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--musey-accent)] text-white transition-colors hover:bg-[var(--musey-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {sending ? (
-                  <Loader2 className="h-[18px] w-[18px] animate-spin" aria-hidden="true" />
-                ) : (
-                  <Send className="h-[18px] w-[18px]" aria-hidden="true" />
-                )}
-              </button>
+              )}
             </form>
           )}
         </div>
@@ -3568,22 +3985,21 @@ export function ChatThreadPanel({
         />
       ) : null}
 
-      {videoNoteModalOpen ? (
-        <VideoNoteRecorder
-          onRecorded={(file, durMs) => void handleSendVideoNote(file, durMs)}
-          onCancel={() => setVideoNoteModalOpen(false)}
-        />
-      ) : null}
-
-      <ModalDialog
-        open={Boolean(actionMenuMsg)}
-        onClose={() => setActionMenuMsg(null)}
-        title={t.chat.messageActionsAria}
-        closeLabel={t.common.close}
-      >
-        {actionMenuMsg ? (
-          <div className="space-y-4">
-            <div className="flex items-center justify-around rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-2">
+      {actionMenuMsg ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.chat.messageActionsAria}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setActionMenuMsg(null);
+              setEmojiGridOpen(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/65 p-4 backdrop-blur-md select-none"
+        >
+          <div className="musey-spring-in flex w-full max-w-sm flex-col gap-3">
+            <div className="musey-glass-strong flex items-center justify-between gap-1 rounded-full border border-white/20 px-2.5 py-1.5 shadow-2xl">
               {QUICK_REACTIONS.map((emoji) => (
                 <button
                   key={emoji}
@@ -3591,15 +4007,53 @@ export function ChatThreadPanel({
                   onClick={() => {
                     void handleToggleReaction(actionMenuMsg.id, emoji);
                     setActionMenuMsg(null);
+                    setEmojiGridOpen(false);
                   }}
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-xl transition-transform hover:scale-110 hover:bg-[var(--musey-bg-hover)]"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full text-xl transition-transform hover:scale-125 active:scale-90"
                 >
                   {emoji}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setEmojiGridOpen((prev) => !prev)}
+                aria-label={t.chat.moreReactionsAria}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              </button>
             </div>
 
-            <div className="grid gap-1.5">
+            {emojiGridOpen ? (
+              <div className="musey-glass-strong musey-spring-in grid grid-cols-6 gap-1.5 rounded-2xl border border-white/15 p-2.5 shadow-2xl">
+                {EXTRA_REACTIONS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      void handleToggleReaction(actionMenuMsg.id, emoji);
+                      setActionMenuMsg(null);
+                      setEmojiGridOpen(false);
+                    }}
+                    className="inline-flex h-10 items-center justify-center rounded-xl text-xl hover:bg-white/10"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="rounded-2xl border border-white/20 bg-[var(--musey-accent)]/85 px-4 py-2.5 text-sm text-white shadow-xl backdrop-blur-md">
+              <p className="line-clamp-3 break-words">
+                {actionMenuMsg.body ||
+                  actionMenuMsg.attachments[0]?.fileName ||
+                  (actionMenuMsg.kind === 'video_note'
+                    ? t.chat.videoNoteLabel
+                    : t.chat.voiceMessageLabel)}
+              </p>
+            </div>
+
+            <div className="musey-glass-strong overflow-hidden rounded-3xl border border-white/15 py-1 shadow-2xl">
               {!(isChannel || actionMenuMsg.authorDisplayMode === 'channel') ? (
                 <button
                   type="button"
@@ -3608,10 +4062,24 @@ export function ChatThreadPanel({
                     setReplyingTo(actionMenuMsg);
                     setActionMenuMsg(null);
                   }}
-                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                  className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
                 >
                   <Reply className="h-4 w-4 text-[var(--musey-accent)]" />
                   <span>{t.chat.replyAction}</span>
+                </button>
+              ) : null}
+
+              {actionMenuMsg.body ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyMessage(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
+                >
+                  <Copy className="h-4 w-4 text-[var(--musey-text-secondary)]" />
+                  <span>{t.chat.copyAction}</span>
                 </button>
               ) : null}
 
@@ -3621,38 +4089,11 @@ export function ChatThreadPanel({
                   setForwardingMessages([actionMenuMsg]);
                   setActionMenuMsg(null);
                 }}
-                className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
               >
                 <Forward className="h-4 w-4 text-[var(--musey-accent)]" />
                 <span>{t.chat.forwardAction}</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectionMode(true);
-                  setSelectedMsgIds(new Set([actionMenuMsg.id]));
-                  setActionMenuMsg(null);
-                }}
-                className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
-              >
-                <CheckSquare className="h-4 w-4 text-[var(--musey-teal)]" />
-                <span>{t.chat.selectMultipleAction}</span>
-              </button>
-
-              {actionMenuMsg.body ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleCopyMessage(actionMenuMsg);
-                    setActionMenuMsg(null);
-                  }}
-                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
-                >
-                  <Copy className="h-4 w-4 text-[var(--musey-text-secondary)]" />
-                  <span>{t.chat.copyAction}</span>
-                </button>
-              ) : null}
 
               {canPinMessage ? (
                 <button
@@ -3662,7 +4103,7 @@ export function ChatThreadPanel({
                     void handleTogglePinMessage(isPinned ? null : actionMenuMsg.id);
                     setActionMenuMsg(null);
                   }}
-                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                  className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
                 >
                   <Pin className="h-4 w-4 text-[var(--musey-accent)]" />
                   <span>
@@ -3685,12 +4126,25 @@ export function ChatThreadPanel({
                     setDraft(actionMenuMsg.body ?? '');
                     setActionMenuMsg(null);
                   }}
-                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)]"
+                  className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
                 >
                   <Pencil className="h-4 w-4 text-[var(--musey-text-secondary)]" />
                   <span>{t.chat.editAction}</span>
                 </button>
               ) : null}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode(true);
+                  setSelectedMsgIds(new Set([actionMenuMsg.id]));
+                  setActionMenuMsg(null);
+                }}
+                className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-text-primary)] hover:bg-white/10"
+              >
+                <CheckSquare className="h-4 w-4 text-[var(--musey-teal)]" />
+                <span>{t.chat.selectMultipleAction}</span>
+              </button>
 
               {actionMenuMsg.senderId === currentUserId || canDeleteOtherMessage ? (
                 <button
@@ -3699,7 +4153,7 @@ export function ChatThreadPanel({
                     setConfirmDeleteMsg(actionMenuMsg);
                     setActionMenuMsg(null);
                   }}
-                  className="flex h-11 items-center gap-3 rounded-2xl px-4 text-sm font-medium text-[var(--musey-danger)] hover:bg-[var(--musey-danger-soft)]"
+                  className="flex h-11 w-full items-center gap-3 px-4 text-left text-sm font-medium text-[var(--musey-danger)] hover:bg-[var(--musey-danger-soft)]"
                 >
                   <Trash2 className="h-4 w-4" />
                   <span>{t.chat.deleteAction}</span>
@@ -3707,8 +4161,8 @@ export function ChatThreadPanel({
               ) : null}
             </div>
           </div>
-        ) : null}
-      </ModalDialog>
+        </div>
+      ) : null}
 
       <ModalDialog
         open={forwardingMessages.length > 0}

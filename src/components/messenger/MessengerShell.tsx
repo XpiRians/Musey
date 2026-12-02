@@ -100,6 +100,7 @@ import { NotificationsWorkspace } from './NotificationsWorkspace';
 import { ProfileWorkspace } from './ProfileWorkspace';
 import { SettingsWorkspace } from './SettingsWorkspace';
 import { UserProfileModal } from './UserProfileModal';
+import { VideoNoteRecorder } from './VideoNoteRecorder';
 import type {
   ConversationFilter,
   MobilePane,
@@ -229,8 +230,18 @@ export function MessengerShell({
   const [activeCall, setActiveCall] = useState<CallSessionDto | null>(null);
   const [callBannerError, setCallBannerError] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [backSwipeX, setBackSwipeX] = useState(0);
+  const [peerTypingConvId, setPeerTypingConvId] = useState<string | null>(null);
+  const [videoNoteSession, setVideoNoteSession] = useState<{
+    conversationId: string;
+    locked: boolean;
+    dragCancelRatio: number;
+    dragLockRatio: number;
+    autoSendRequested: boolean;
+    onRecorded: (file: File, durationMs: number) => void;
+  } | null>(null);
   const activeCallRef = useRef<CallSessionDto | null>(null);
-  const mobileBackSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const mobileBackSwipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -921,16 +932,25 @@ export function MessengerShell({
             table: 'message_reactions',
           },
           (payload) => {
-            const row = (payload.new || payload.old) as {
+            const newRow = (payload.new ?? {}) as {
               message_id?: string;
+              conversation_id?: string;
             };
-            const currentConvId = activeViewRef.current.selectedConversationId;
-            if (!row?.message_id || !currentConvId) return;
+            const oldRow = (payload.old ?? {}) as {
+              message_id?: string;
+              conversation_id?: string;
+            };
+            const messageId = newRow.message_id || oldRow.message_id;
+            const convId =
+              newRow.conversation_id ||
+              oldRow.conversation_id ||
+              activeViewRef.current.selectedConversationId;
+            if (!messageId || !convId) return;
             emitMessageEvent({
               type: 'REACTION_UPDATE',
               row: {
-                id: row.message_id,
-                conversation_id: currentConvId,
+                id: messageId,
+                conversation_id: convId,
                 sender_id: '',
                 kind: 'text',
                 body: null,
@@ -1621,7 +1641,7 @@ export function MessengerShell({
       />
 
       <div
-        className={`flex min-w-0 flex-1 ${
+        className={`relative flex min-w-0 flex-1 overflow-hidden ${
           isInsideMobileChat ? 'pb-0' : 'pb-20 md:pb-0'
         }`}
       >
@@ -1670,38 +1690,65 @@ export function MessengerShell({
         <main
           onTouchStart={(e) => {
             const touch = e.touches[0];
-            if (touch && touch.clientX <= 40) {
+            if (mobilePane === 'workspace' && touch && touch.clientX <= 32) {
               mobileBackSwipeRef.current = {
                 x: touch.clientX,
                 y: touch.clientY,
+                active: false,
               };
             } else {
               mobileBackSwipeRef.current = null;
             }
           }}
-          onTouchEnd={(e) => {
+          onTouchMove={(e) => {
             const start = mobileBackSwipeRef.current;
-            mobileBackSwipeRef.current = null;
             if (!start) return;
-            const touch = e.changedTouches[0];
+            const touch = e.touches[0];
             if (!touch) return;
             const dx = touch.clientX - start.x;
             const dy = Math.abs(touch.clientY - start.y);
-            if (dx > 72 && dy < 48) {
-              setMobilePane('list');
+            if (!start.active) {
+              if (dx > 12 && dx > dy * 1.4) {
+                start.active = true;
+              } else if (dy > 14) {
+                mobileBackSwipeRef.current = null;
+                setBackSwipeX(0);
+                return;
+              }
+            }
+            if (start.active && dx > 0) {
+              setBackSwipeX(Math.min(320, dx));
             }
           }}
-          className={`musey-theme-transition min-w-0 flex-1 flex-col bg-transparent ${
-            mobilePane === 'workspace' ? 'flex' : 'hidden md:flex'
+          onTouchEnd={() => {
+            const start = mobileBackSwipeRef.current;
+            mobileBackSwipeRef.current = null;
+            if (start?.active && backSwipeX >= 92) {
+              setMobilePane('list');
+            }
+            setBackSwipeX(0);
+          }}
+          style={
+            backSwipeX > 0
+              ? {
+                  transform: `translateX(${backSwipeX}px)`,
+                  transition: 'none',
+                }
+              : undefined
+          }
+          className={`musey-theme-transition fixed inset-0 z-20 flex min-w-0 flex-1 flex-col bg-[var(--musey-bg-canvas)] shadow-[-16px_0_36px_rgba(0,0,0,0.35)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:static md:z-auto md:translate-x-0 md:bg-transparent md:shadow-none ${
+            mobilePane === 'workspace'
+              ? 'translate-x-0 pointer-events-auto'
+              : 'translate-x-full pointer-events-none md:pointer-events-auto'
           }`}
         >
-          <header className="musey-glass musey-theme-transition flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-[var(--musey-border)] px-3 pt-safe sm:gap-3 sm:px-5">
-            <div className="flex min-w-0 items-center gap-2">
+          <header className="musey-glass musey-theme-transition flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--musey-border)]/70 px-2.5 pt-safe sm:min-h-16 sm:gap-3 sm:px-5">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setMobilePane('list')}
                 aria-label={t.chat.backToConversations}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -1721,14 +1768,24 @@ export function MessengerShell({
                     isOnline={onlineUserIds.has(activeConversation.peer.id)}
                   />
                   <div className="min-w-0">
-                    <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--musey-text-primary)] sm:text-base">
-                      {activeConversation.title}
+                    <h1 className="truncate text-[15px] font-semibold leading-tight tracking-tight text-[var(--musey-text-primary)]">
+                      {activeConversationTitle || activeConversation.title}
                     </h1>
-                    {activeConversation.handle ? (
-                      <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
-                        @{activeConversation.handle}
-                      </p>
-                    ) : null}
+                    <p
+                      className={`truncate text-[11px] leading-tight ${
+                        peerTypingConvId === activeConversation.id
+                          ? 'font-medium text-[var(--musey-accent)]'
+                          : onlineUserIds.has(activeConversation.peer.id)
+                            ? 'font-medium text-[var(--musey-teal)]'
+                            : 'text-[var(--musey-text-muted)]'
+                      }`}
+                    >
+                      {peerTypingConvId === activeConversation.id
+                        ? t.chat.typingIndicator
+                        : onlineUserIds.has(activeConversation.peer.id)
+                          ? t.chat.onlineStatus
+                          : t.chat.offlineStatus}
+                    </p>
                   </div>
                 </button>
               ) : activeSection === 'chats' && activeConversation ? (
@@ -1743,17 +1800,24 @@ export function MessengerShell({
                     size="sm"
                   />
                   <div className="min-w-0">
-                    <h1 className="flex items-center gap-1.5 truncate text-sm font-semibold tracking-tight text-[var(--musey-text-primary)] sm:text-base">
+                    <h1 className="flex items-center gap-1.5 truncate text-[15px] font-semibold leading-tight tracking-tight text-[var(--musey-text-primary)]">
                       {activeConversation.type === 'channel' ? (
-                        <Megaphone className="h-4 w-4 shrink-0 text-[var(--musey-accent)]" />
+                        <Megaphone className="h-3.5 w-3.5 shrink-0 text-[var(--musey-accent)]" />
                       ) : (
-                        <Users className="h-4 w-4 shrink-0 text-[var(--musey-accent)]" />
+                        <Users className="h-3.5 w-3.5 shrink-0 text-[var(--musey-accent)]" />
                       )}
                       <span className="truncate">{activeConversation.title}</span>
                     </h1>
-                    <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
-                      {activeConversation.handle ? `@${activeConversation.handle} · ` : ''}
-                      {activeConversation.memberCount ?? 0}
+                    <p
+                      className={`truncate text-[11px] leading-tight ${
+                        peerTypingConvId === activeConversation.id
+                          ? 'font-medium text-[var(--musey-accent)]'
+                          : 'text-[var(--musey-text-muted)]'
+                      }`}
+                    >
+                      {peerTypingConvId === activeConversation.id
+                        ? t.chat.typingIndicator
+                        : `${activeConversation.handle ? `@${activeConversation.handle} · ` : ''}${activeConversation.memberCount ?? 0}`}
                     </p>
                   </div>
                 </button>
@@ -1775,7 +1839,7 @@ export function MessengerShell({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               {activeSection === 'chats' && activeConversation ? (
                 <>
                   <button
@@ -1796,10 +1860,10 @@ export function MessengerShell({
                         ? t.chat.unpinChat
                         : t.chat.pinChat
                     }
-                    className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                    className={`hidden h-9 w-9 items-center justify-center rounded-full transition-colors sm:inline-flex ${
                       activeConversation.isPinned
-                        ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                        ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                        : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
                     }`}
                   >
                     {activeConversation.isPinned ? (
@@ -1826,10 +1890,10 @@ export function MessengerShell({
                         ? t.chat.unmuteChat
                         : t.chat.muteChat
                     }
-                    className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                    className={`hidden h-9 w-9 items-center justify-center rounded-full transition-colors sm:inline-flex ${
                       activeConversation.isMuted
-                        ? 'border-[var(--musey-amber)] bg-[var(--musey-amber)]/10 text-[var(--musey-amber)]'
-                        : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                        ? 'bg-[var(--musey-amber)]/15 text-[var(--musey-amber)]'
+                        : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
                     }`}
                   >
                     {activeConversation.isMuted ? (
@@ -1858,9 +1922,9 @@ export function MessengerShell({
                     }
                     title={t.calls.startVoiceCall}
                     aria-label={t.calls.startVoiceCall}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-teal)] transition-colors hover:bg-[var(--musey-bg-hover)] disabled:opacity-45"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-teal)] disabled:opacity-45"
                   >
-                    <Phone className="h-4 w-4" aria-hidden="true" />
+                    <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -1877,9 +1941,9 @@ export function MessengerShell({
                     }
                     title={t.calls.startVideoCall}
                     aria-label={t.calls.startVideoCall}
-                    className="hidden h-10 w-10 items-center justify-center rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-accent)] transition-colors hover:bg-[var(--musey-bg-hover)] disabled:opacity-45 sm:inline-flex"
+                    className="hidden h-10 w-10 items-center justify-center rounded-full text-[var(--musey-text-secondary)] transition-colors hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-accent)] disabled:opacity-45 sm:inline-flex"
                   >
-                    <Video className="h-4 w-4" aria-hidden="true" />
+                    <Video className="h-[18px] w-[18px]" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -1887,10 +1951,10 @@ export function MessengerShell({
                       setProfileModalUserId(activeConversation.peer!.id)
                     }
                     aria-label={t.chat.viewProfile}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                    className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] sm:inline-flex"
                   >
                     <User className="h-4 w-4" aria-hidden="true" />
-                    <span className="hidden sm:inline">{t.chat.viewProfile}</span>
+                    <span>{t.chat.viewProfile}</span>
                   </button>
                 </>
               ) : activeSection === 'chats' && activeConversation ? (
@@ -1898,43 +1962,45 @@ export function MessengerShell({
                   type="button"
                   onClick={() => setManageCommunityOpen(true)}
                   aria-label={t.community.manageInfoAria}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]"
                 >
                   <Settings className="h-4 w-4" aria-hidden="true" />
                   <span className="hidden sm:inline">{t.community.infoTab}</span>
                 </button>
               ) : null}
 
-              <button
-                type="button"
-                onClick={handleToggleTheme}
-                aria-label={
-                  resolvedTheme === 'dark'
-                    ? t.common.switchToLight
-                    : t.common.switchToDark
-                }
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)] md:hidden"
-              >
-                {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <Moon className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
+              {activeSection !== 'chats' || !activeConversation ? (
+                <button
+                  type="button"
+                  onClick={handleToggleTheme}
+                  aria-label={
+                    resolvedTheme === 'dark'
+                      ? t.common.switchToLight
+                      : t.common.switchToDark
+                  }
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)] md:hidden"
+                >
+                  {resolvedTheme === 'dark' ? (
+                    <Sun className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Moon className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
 
               <button
                 type="button"
                 onClick={() => setInspectorOpen((prev) => !prev)}
                 aria-expanded={inspectorOpen}
                 aria-label={t.nav.toggleInspector}
-                className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-xs font-medium transition-colors ${
+                className={`hidden h-9 items-center gap-2 rounded-full px-3 text-xs font-medium transition-colors md:inline-flex ${
                   inspectorOpen
-                    ? 'border-[var(--musey-accent)] bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
-                    : 'border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]'
+                    ? 'bg-[var(--musey-accent-soft)] text-[var(--musey-accent)]'
+                    : 'text-[var(--musey-text-secondary)] hover:bg-[var(--musey-bg-hover)] hover:text-[var(--musey-text-primary)]'
                 }`}
               >
                 <PanelRight className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden sm:inline">{t.nav.inspector}</span>
+                <span className="hidden lg:inline">{t.nav.inspector}</span>
               </button>
             </div>
           </header>
@@ -2033,6 +2099,39 @@ export function MessengerShell({
                 onOpenComments={(post) => setCommentsPost(post)}
                 onOpenProfile={setProfileModalUserId}
                 onSelectConversation={handleSelectConversation}
+                onPeerTypingChange={(isTyping) =>
+                  setPeerTypingConvId(isTyping ? activeConversation.id : null)
+                }
+                onVideoNoteStart={(onRecorded) =>
+                  setVideoNoteSession({
+                    conversationId: activeConversation.id,
+                    locked: false,
+                    dragCancelRatio: 0,
+                    dragLockRatio: 0,
+                    autoSendRequested: false,
+                    onRecorded,
+                  })
+                }
+                onVideoNoteGesture={(cancelRatio, lockRatio, shouldLock) =>
+                  setVideoNoteSession((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          dragCancelRatio: cancelRatio,
+                          dragLockRatio: lockRatio,
+                          locked: prev.locked || shouldLock,
+                        }
+                      : null,
+                  )
+                }
+                onVideoNoteRelease={(canceled) =>
+                  setVideoNoteSession((prev) => {
+                    if (!prev) return null;
+                    if (canceled) return null;
+                    if (prev.locked) return prev;
+                    return { ...prev, autoSendRequested: true };
+                  })
+                }
               />
             ) : (
               <div className="musey-scroll flex flex-1 flex-col items-center justify-center p-6">
@@ -2317,6 +2416,21 @@ export function MessengerShell({
           currentUserId={initialUser.id}
           onCallUpdated={(updated) => setActiveCall(updated)}
           onClose={() => setActiveCall(null)}
+        />
+      ) : null}
+
+      {videoNoteSession ? (
+        <VideoNoteRecorder
+          locked={videoNoteSession.locked}
+          dragCancelRatio={videoNoteSession.dragCancelRatio}
+          dragLockRatio={videoNoteSession.dragLockRatio}
+          autoSendRequested={videoNoteSession.autoSendRequested}
+          onRecorded={(file, durMs) => {
+            const cb = videoNoteSession.onRecorded;
+            setVideoNoteSession(null);
+            cb(file, durMs);
+          }}
+          onCancel={() => setVideoNoteSession(null)}
         />
       ) : null}
 

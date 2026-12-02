@@ -540,7 +540,7 @@ export function SettingsWorkspace({
             />
           ) : null}
 
-          <fieldset className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
+          <fieldset className="musey-glass rounded-3xl border border-white/10 p-5">
             <legend className="px-1 text-sm font-semibold text-[var(--musey-text-primary)]">
               {t.settings.colorSchemeLegend}
             </legend>
@@ -590,7 +590,7 @@ export function SettingsWorkspace({
             </div>
           </fieldset>
 
-          <fieldset className="rounded-2xl border border-[var(--musey-border)] bg-[var(--musey-bg-surface)] p-5">
+          <fieldset className="musey-glass rounded-3xl border border-white/10 p-5">
             <legend className="px-1 text-sm font-semibold text-[var(--musey-text-primary)]">
               {t.settings.languageLegend}
             </legend>

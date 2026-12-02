@@ -1,21 +1,20 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Download, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Play, VolumeX } from 'lucide-react';
 import { formatDurationMs, type AttachmentMeta } from '@/contracts';
 import { useI18n } from '@/i18n/I18nProvider';
 
 interface VideoNotePlayerProps {
   attachment: AttachmentMeta;
-  onDownload?: (attachment: AttachmentMeta) => void;
+  compactTimestamp?: React.ReactNode;
 }
 
-const COMPACT_SIZE = 196;
-const EXPANDED_SIZE = 272;
+const VIDEO_NOTE_PLAY_START = 'musey:video-note-play-start';
 
 export function VideoNotePlayer({
   attachment,
-  onDownload,
+  compactTimestamp,
 }: VideoNotePlayerProps) {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -30,13 +29,29 @@ export function VideoNotePlayer({
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
+    const onOtherStart = (e: Event) => {
+      const targetId = (e as CustomEvent<string>).detail;
+      if (targetId !== attachment.id && videoRef.current) {
+        videoRef.current.muted = true;
+        setMuted(true);
+        setExpanded(false);
+        setPaused(false);
+        void videoRef.current.play().catch(() => {});
+      }
+    };
+    window.addEventListener(VIDEO_NOTE_PLAY_START, onOtherStart);
+    return () => window.removeEventListener(VIDEO_NOTE_PLAY_START, onOtherStart);
+  }, [attachment.id]);
+
+  useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
 
     const handleTime = () => {
-      const dur = Number.isFinite(vid.duration) && vid.duration > 0
-        ? vid.duration
-        : durationSec || 1;
+      const dur =
+        Number.isFinite(vid.duration) && vid.duration > 0
+          ? vid.duration
+          : durationSec || 1;
       setCurrentSec(vid.currentTime);
       setProgress(Math.min(1, vid.currentTime / dur));
     };
@@ -57,21 +72,25 @@ export function VideoNotePlayer({
 
   if (!attachment.signedUrl || loadFailed) {
     return (
-      <div className="flex h-36 w-36 items-center justify-center rounded-full border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] p-4 text-center text-xs text-[var(--musey-text-muted)]">
+      <div className="flex h-[220px] w-[220px] items-center justify-center rounded-full bg-black/50 p-4 text-center text-xs text-white/75 sm:h-[240px] sm:w-[240px]">
         {t.chat.expiredTitle}
       </div>
     );
   }
 
-  const size = expanded ? EXPANDED_SIZE : COMPACT_SIZE;
-  const r = size / 2 - 4;
+  const ringViewSize = 240;
+  const r = 115;
   const c = 2 * Math.PI * r;
-  const offset = c * (1 - progress);
+  const offset = c * (1 - (expanded ? progress : 0));
+  const remainingSec = Math.max(0, (durationSec || 0) - currentSec);
 
   const handleCircleClick = () => {
     const vid = videoRef.current;
     if (!vid) return;
     if (!expanded) {
+      window.dispatchEvent(
+        new CustomEvent(VIDEO_NOTE_PLAY_START, { detail: attachment.id }),
+      );
       setExpanded(true);
       setMuted(false);
       vid.muted = false;
@@ -91,43 +110,50 @@ export function VideoNotePlayer({
   };
 
   return (
-    <div className="inline-flex flex-col items-center gap-2">
+    <div className="relative inline-flex flex-col items-center">
       <div
-        style={{ width: size, height: size }}
-        className="relative flex items-center justify-center transition-[width,height] duration-300 ease-out"
+        className={`relative flex h-[220px] w-[220px] items-center justify-center transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-[240px] sm:w-[240px] ${
+          expanded ? 'z-10 scale-[1.08]' : 'scale-100'
+        }`}
       >
-        <svg
-          width={size}
-          height={size}
-          viewBox={`0 0 ${size} ${size}`}
-          className="pointer-events-none absolute inset-0 -rotate-90"
-        >
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgba(255,255,255,0.22)"
-            strokeWidth="3.5"
-          />
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="var(--musey-accent)"
-            strokeWidth="3.5"
-            strokeLinecap="round"
-            strokeDasharray={c}
-            strokeDashoffset={offset}
-          />
-        </svg>
+        {expanded ? (
+          <svg
+            viewBox={`0 0 ${ringViewSize} ${ringViewSize}`}
+            className="pointer-events-none absolute inset-0 h-full w-full -rotate-90 drop-shadow"
+          >
+            <circle
+              cx={ringViewSize / 2}
+              cy={ringViewSize / 2}
+              r={r}
+              fill="none"
+              stroke="rgba(255,255,255,0.22)"
+              strokeWidth="4"
+            />
+            <circle
+              cx={ringViewSize / 2}
+              cy={ringViewSize / 2}
+              r={r}
+              fill="none"
+              stroke="var(--musey-accent)"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              strokeDashoffset={offset}
+            />
+          </svg>
+        ) : null}
 
         <button
           type="button"
           onClick={handleCircleClick}
-          aria-label={t.chat.videoNoteLabel}
-          className="group relative h-[calc(100%-10px)] w-[calc(100%-10px)] overflow-hidden rounded-full bg-black shadow-xl ring-1 ring-white/20"
+          aria-label={
+            expanded
+              ? paused
+                ? t.chat.playVoice
+                : t.chat.pauseVoice
+              : t.chat.tapToUnmute
+          }
+          className="group relative h-[calc(100%-10px)] w-[calc(100%-10px)] overflow-hidden rounded-full bg-black shadow-xl ring-1 ring-white/15 focus-visible:outline-2"
         >
           <video
             ref={videoRef}
@@ -138,108 +164,45 @@ export function VideoNotePlayer({
             playsInline
             onEnded={() => {
               if (expanded) {
-                setPaused(true);
+                setPaused(false);
                 setExpanded(false);
                 setMuted(true);
+                const vid = videoRef.current;
+                if (vid) {
+                  vid.muted = true;
+                  vid.currentTime = 0;
+                  void vid.play().catch(() => {});
+                }
               }
             }}
             onError={() => setLoadFailed(true)}
             className="h-full w-full object-cover"
           />
 
-          <span className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
-            {formatDurationMs(
-              Math.round((expanded ? currentSec : durationSec || currentSec) * 1000),
-            )}
-          </span>
-
           {paused ? (
             <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-white">
-              <Play className="h-8 w-8 fill-current" aria-hidden="true" />
+              <Play className="h-9 w-9 fill-current" aria-hidden="true" />
             </span>
           ) : null}
         </button>
 
-        {expanded ? (
-          <div className="absolute -bottom-2 right-1 flex items-center gap-1 rounded-full border border-white/20 bg-black/75 p-1 text-white shadow-lg backdrop-blur-md">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const vid = videoRef.current;
-                if (!vid) return;
-                const nextMuted = !muted;
-                vid.muted = nextMuted;
-                setMuted(nextMuted);
-              }}
-              aria-label={muted ? t.calls.speakerOn : t.calls.speakerOff}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/15"
-            >
-              {muted ? (
-                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const vid = videoRef.current;
-                if (!vid) return;
-                if (vid.paused) {
-                  void vid.play().catch(() => {});
-                  setPaused(false);
-                } else {
-                  vid.pause();
-                  setPaused(true);
-                }
-              }}
-              aria-label={paused ? t.chat.playVoice : t.chat.pauseVoice}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/15"
-            >
-              {paused ? (
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-            {onDownload ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDownload(attachment);
-                }}
-                aria-label={t.chat.downloadFile}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/15"
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
+        <span className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-sm">
+          {!expanded ? (
+            <VolumeX className="h-3 w-3 opacity-90" aria-hidden="true" />
+          ) : null}
+          <span>
+            {expanded
+              ? `-${formatDurationMs(Math.round(remainingSec * 1000))}`
+              : formatDurationMs(Math.round((durationSec || currentSec) * 1000))}
+          </span>
+        </span>
+
+        {compactTimestamp ? (
+          <div className="pointer-events-none absolute right-1 bottom-2 rounded-full bg-black/55 px-2 py-0.5 text-[10px] text-white backdrop-blur-sm">
+            {compactTimestamp}
           </div>
         ) : null}
       </div>
-
-      {expanded && durationSec > 0 ? (
-        <input
-          type="range"
-          min={0}
-          max={durationSec}
-          step={0.1}
-          value={Math.min(currentSec, durationSec)}
-          onChange={(e) => {
-            const vid = videoRef.current;
-            const next = Number.parseFloat(e.target.value);
-            if (vid && Number.isFinite(next)) {
-              vid.currentTime = next;
-              setCurrentSec(next);
-            }
-          }}
-          aria-label={t.chat.videoNoteSeekAria}
-          className="h-1.5 w-44 cursor-pointer accent-[var(--musey-accent)]"
-        />
-      ) : null}
     </div>
   );
 }

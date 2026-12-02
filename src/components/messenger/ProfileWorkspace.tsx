@@ -221,7 +221,7 @@ export function ProfileWorkspace({
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-5 pb-24 sm:px-8 sm:pb-8">
       {/* Telegram-style Profile Header Card */}
-      <section className="musey-glass relative overflow-hidden rounded-[2rem] border border-[var(--musey-border-strong)] shadow-xl">
+      <section className="musey-glass relative overflow-hidden rounded-3xl border border-white/10 shadow-xl">
         <div
           style={{ backgroundImage: bannerCss }}
           className="relative h-36 w-full sm:h-44"
@@ -420,7 +420,7 @@ export function ProfileWorkspace({
       </section>
 
       {/* Profile Banner & Card Customization */}
-      <section className="musey-glass rounded-3xl border border-[var(--musey-border)] p-5">
+      <section className="musey-glass rounded-3xl border border-white/10 p-5">
         <div className="flex items-center gap-2">
           <Palette className="h-4 w-4 text-[var(--musey-accent)]" />
           <h3 className="text-sm font-semibold text-[var(--musey-text-primary)]">

@@ -72,7 +72,7 @@ export function NavRail({
   return (
     <nav
       aria-label={t.nav.primaryNavAria}
-      className={`musey-glass musey-theme-transition fixed inset-x-3 bottom-3 z-30 flex min-h-16 items-center justify-around rounded-3xl border border-[var(--musey-border-strong)] px-2 pb-safe shadow-2xl md:static md:inset-x-auto md:bottom-auto md:h-full md:w-[74px] md:shrink-0 md:flex-col md:justify-between md:rounded-none md:border-t-0 md:border-r md:border-b-0 md:border-l-0 md:px-0 md:py-4 md:shadow-none ${
+      className={`musey-glass musey-theme-transition fixed inset-x-0 bottom-0 z-30 flex min-h-14 items-center justify-around border-t border-[var(--musey-border)]/70 px-2 pb-safe shadow-lg backdrop-blur-xl md:static md:inset-x-auto md:bottom-auto md:h-full md:w-[74px] md:shrink-0 md:flex-col md:justify-between md:border-t-0 md:border-r md:px-0 md:py-4 md:shadow-none ${
         hideOnMobile ? 'hidden md:flex' : 'flex'
       }`}
     >
