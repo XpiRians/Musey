@@ -1,11 +1,11 @@
-[
+﻿[
   {
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "com.musey.app",
+      "package_name": "app.vercel.musey_lovat.twa",
       "sha256_cert_fingerprints": [
-        "REPLACE_WITH_YOUR_SHA256_CERT_FINGERPRINT"
+        "29:3F:A8:67:DE:DC:17:F5:52:7E:D4:68:0D:AE:06:02:8F:74:02:77:1B:58:C4:88:C2:5F:98:41:77:BB:40:08"
       ]
     }
   }
