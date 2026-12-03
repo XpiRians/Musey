@@ -29,12 +29,14 @@ import {
   buildFallbackIceServers,
   clearStashedCallStream,
   consumeStashedCallStream,
+  timedGetUserMedia,
 } from '@/client/call-media';
 import {
   getSupabaseBrowserClient,
   syncSupabaseRealtimeAuth,
 } from '@/client/supabase';
 import { useI18n } from '@/i18n/I18nProvider';
+import { useToast } from '@/components/common/TgToast';
 import { UserAvatar } from '@/components/common/UserAvatar';
 
 interface CallOverlayProps {
@@ -59,6 +61,7 @@ export function CallOverlay({
   onClose,
 }: CallOverlayProps) {
   const { t } = useI18n();
+  const { showToast } = useToast();
   const isCaller = call.callerId === currentUserId;
   const peerProfile = isCaller ? call.calleeProfile : call.callerProfile;
   const peerName =
@@ -116,8 +119,10 @@ export function CallOverlay({
   const endedBySelfRef = useRef(false);
   const speakerEnabledRef = useRef(speakerEnabled);
   const tCallsRef = useRef(t.calls);
+  const showToastRef = useRef(showToast);
   const onCallUpdatedRef = useRef(onCallUpdated);
   const onCloseRef = useRef(onClose);
+  const attachInFlightRef = useRef<Promise<MediaStream | null> | null>(null);
 
   useEffect(() => {
     speakerEnabledRef.current = speakerEnabled;
@@ -129,9 +134,10 @@ export function CallOverlay({
 
   useEffect(() => {
     tCallsRef.current = t.calls;
+    showToastRef.current = showToast;
     onCallUpdatedRef.current = onCallUpdated;
     onCloseRef.current = onClose;
-  }, [onCallUpdated, onClose, t.calls]);
+  }, [onCallUpdated, onClose, showToast, t.calls]);
 
   const stopReadyBeacon = useCallback(() => {
     if (readyBeaconTimerRef.current !== null) {
@@ -336,53 +342,76 @@ export function CallOverlay({
 
   const attachLocalTracksToPc = useCallback(
     async (withVideo: boolean): Promise<MediaStream | null> => {
-      let stream =
-        localStreamRef.current ??
-        prewarmedStreamRef.current ??
-        consumeStashedCallStream();
-      prewarmedStreamRef.current = null;
-
-      if (
-        !stream ||
-        !stream.getTracks().some((tItem) => tItem.readyState === 'live')
-      ) {
-        const acquired = await acquireCallMediaStreamSafe(
-          withVideo,
-          callFacingModeRef.current,
-        );
-        stream = acquired.stream;
-        if (!acquired.audioGranted) {
-          setMicMuted(true);
-          setMediaError(tCallsRef.current.recvOnlyNotice);
-        } else if (withVideo && !acquired.videoGranted) {
-          setVideoEnabled(false);
-          setMediaError(tCallsRef.current.cameraFallbackNotice);
-        }
+      if (attachInFlightRef.current) {
+        return attachInFlightRef.current;
       }
 
-      localStreamRef.current = stream;
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-      }
+      const runAttach = async (): Promise<MediaStream | null> => {
+        let stream =
+          localStreamRef.current ??
+          prewarmedStreamRef.current ??
+          consumeStashedCallStream();
+        prewarmedStreamRef.current = null;
 
-      const pc = pcRef.current;
-      if (pc) {
-        if (stream) {
-          const existingSenders = pc.getSenders();
-          for (const track of stream.getTracks()) {
-            const alreadyAdded = existingSenders.some(
-              (s) => s.track?.id === track.id,
+        if (
+          !stream ||
+          !stream.getTracks().some((tItem) => tItem.readyState === 'live')
+        ) {
+          console.info(`[call] before-getUserMedia withVideo=${withVideo}`);
+          const acquired = await acquireCallMediaStreamSafe(
+            withVideo,
+            callFacingModeRef.current,
+          );
+          if (acquired.timedOut) {
+            console.warn('[call] timeout getUserMedia (8s) -> recvonly');
+          } else {
+            console.info(
+              `[call] getUserMedia-result audio=${acquired.audioGranted} video=${acquired.videoGranted}`,
             );
-            if (!alreadyAdded) {
-              pc.addTrack(track, stream);
-            }
+          }
+          stream = acquired.stream;
+          if (!acquired.audioGranted) {
+            setMicMuted(true);
+            setMediaError(tCallsRef.current.recvOnlyNotice);
+            showToastRef.current(tCallsRef.current.recvOnlyNotice, 'info');
+          } else if (withVideo && !acquired.videoGranted) {
+            setVideoEnabled(false);
+            setMediaError(tCallsRef.current.cameraFallbackNotice);
           }
         }
-        if (!stream || stream.getAudioTracks().length === 0) {
-          ensureRecvOnlyTransceivers(pc, withVideo);
+
+        localStreamRef.current = stream;
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
         }
-      }
-      return stream;
+
+        const pc = pcRef.current;
+        if (pc) {
+          if (stream) {
+            const existingSenders = pc.getSenders();
+            for (const track of stream.getTracks()) {
+              const alreadyAdded = existingSenders.some(
+                (s) => s.track?.id === track.id,
+              );
+              if (!alreadyAdded) {
+                pc.addTrack(track, stream);
+              }
+            }
+          }
+          if (!stream || stream.getAudioTracks().length === 0) {
+            ensureRecvOnlyTransceivers(pc, withVideo);
+          }
+        }
+        return stream;
+      };
+
+      const pending = runAttach().finally(() => {
+        if (attachInFlightRef.current === pending) {
+          attachInFlightRef.current = null;
+        }
+      });
+      attachInFlightRef.current = pending;
+      return pending;
     },
     [ensureRecvOnlyTransceivers],
   );
@@ -655,7 +684,7 @@ export function CallOverlay({
               ),
             },
           });
-          console.info(`[call] sent answer result=${String(res)}`);
+          console.info(`[call] answer-sent callId=${callRef.current.id} result=${String(res)}`);
         } catch (err) {
           console.error('[call] handle offer error:', err);
           setUiPhase('failed');
@@ -821,21 +850,45 @@ export function CallOverlay({
     stopReadyBeacon,
   ]);
 
+  const establishCallConnection = useCallback(
+    async (opts: {
+      withVideo: boolean;
+      iceRestart?: boolean;
+      overrideActive?: boolean;
+    }) => {
+      await attachLocalTracksToPc(opts.withVideo);
+
+      if (
+        !isCaller &&
+        (callRef.current.status === 'active' || opts.overrideActive)
+      ) {
+        if (earlyOfferRef.current && applyOfferRef.current) {
+          const buffered = earlyOfferRef.current;
+          earlyOfferRef.current = null;
+          await applyOfferRef.current(buffered);
+        } else if (channelSubscribedRef.current) {
+          startReadyBeacon();
+        }
+      } else if (isCaller) {
+        await sendOfferNow(Boolean(opts.iceRestart));
+      }
+    },
+    [attachLocalTracksToPc, isCaller, sendOfferNow, startReadyBeacon],
+  );
+
   // React to DB status transition ringing -> active without destroying RTCPeerConnection
   useEffect(() => {
     if (call.status !== 'active') return;
     console.info(`[call] session became active role=${isCaller ? 'caller' : 'callee'}`);
 
     if (!isCaller) {
-      void attachLocalTracksToPc(Boolean(call.hasVideo)).then(() => {
-        if (earlyOfferRef.current && applyOfferRef.current) {
-          const buffered = earlyOfferRef.current;
-          earlyOfferRef.current = null;
-          void applyOfferRef.current(buffered);
-        } else {
-          startReadyBeacon();
-        }
-      });
+      const connectTimer = window.setTimeout(() => {
+        void establishCallConnection({
+          withVideo: Boolean(call.hasVideo),
+          iceRestart: false,
+          overrideActive: true,
+        });
+      }, 0);
 
       const syncFallbackTimer = window.setTimeout(() => {
         const pc = pcRef.current;
@@ -851,37 +904,47 @@ export function CallOverlay({
         }
       }, 2500);
       return () => {
+        window.clearTimeout(connectTimer);
         window.clearTimeout(syncFallbackTimer);
       };
     } else if (peerReadyRef.current && channelSubscribedRef.current) {
-      void attachLocalTracksToPc(Boolean(call.hasVideo)).then(() =>
-        sendOfferNow(false),
-      );
+      const callerConnectTimer = window.setTimeout(() => {
+        void establishCallConnection({
+          withVideo: Boolean(call.hasVideo),
+          iceRestart: false,
+        });
+      }, 0);
+      return () => {
+        window.clearTimeout(callerConnectTimer);
+      };
     }
   }, [
-    attachLocalTracksToPc,
     call.hasVideo,
     call.status,
     cleanupMediaAndRtc,
+    establishCallConnection,
     isCaller,
-    sendOfferNow,
-    startReadyBeacon,
   ]);
 
   const handleRetryConnection = async () => {
     console.info('[call] user requested ICE/offer retry');
+    setBusyAction(true);
     setMediaError(null);
     setUiPhase('connecting');
+    const hardResetTimer = window.setTimeout(() => {
+      setBusyAction(false);
+    }, 12_000);
     try {
-      await attachLocalTracksToPc(videoEnabled);
-      if (isCaller) {
-        await sendOfferNow(true);
-      } else {
-        startReadyBeacon();
-      }
+      await establishCallConnection({
+        withVideo: videoEnabled,
+        iceRestart: true,
+      });
     } catch {
       setMediaError(tCallsRef.current.connectionFailedRetry);
       setUiPhase('failed');
+    } finally {
+      window.clearTimeout(hardResetTimer);
+      setBusyAction(false);
     }
   };
 
@@ -891,70 +954,25 @@ export function CallOverlay({
     setBusyAction(true);
     setMediaError(null);
 
-    // Unlock audio element & bind preferred speaker directly within click gesture
-    if (remoteAudioRef.current) {
-      try {
-        remoteAudioRef.current.muted = !speakerEnabled;
-        await applyAudioOutputSink(remoteAudioRef.current);
-        await remoteAudioRef.current.play().catch(() => {});
-      } catch {
-        // Ignore silent unlock pre-track.
-      }
-    }
-
-    let acquiredAudio = false;
-    try {
-      const acquired = await acquireCallMediaStreamSafe(
-        Boolean(call.hasVideo),
-        callFacingModeRef.current,
-      );
-      acquiredAudio = acquired.audioGranted;
-      if (acquired.stream) {
-        prewarmedStreamRef.current = acquired.stream;
-      }
-      if (!acquired.audioGranted) {
-        setMicMuted(true);
-        setMediaError(t.calls.recvOnlyNotice);
-      } else if (call.hasVideo && !acquired.videoGranted) {
-        setVideoEnabled(false);
-        setMediaError(t.calls.cameraFallbackNotice);
-      }
-    } catch (err) {
-      console.warn('[call] accept media fallback recvonly:', err);
-      setMicMuted(true);
-      setMediaError(t.calls.recvOnlyNotice);
-    }
+    const hardResetTimer = window.setTimeout(() => {
+      setBusyAction(false);
+    }, 12_000);
 
     const controller = new AbortController();
-    const abortTimer = window.setTimeout(() => controller.abort(), 15_000);
+    const abortTimer = window.setTimeout(() => controller.abort(), 10_000);
     try {
+      console.info(`[call] before-accept-request callId=${call.id}`);
       const res = await updateCallActionApi(
         call.id,
         'accept',
         undefined,
         controller.signal,
       );
-      if (res.ok) {
-        console.info('[call] accept API succeeded, status active');
-        if (!acquiredAudio) {
-          setMicMuted(true);
-        }
-        setUiPhase('connecting');
-        onCallUpdated(res.data);
+      console.info(
+        `[call] accept-response ok=${res.ok}${res.ok ? ` status=${res.data.status}` : ` code=${res.error.code} msg=${res.error.message}`}`,
+      );
 
-        // Attach tracks or recvonly transceivers right away and consume any buffered early offer
-        if (pcRef.current) {
-          await attachLocalTracksToPc(Boolean(res.data.hasVideo));
-          if (earlyOfferRef.current && applyOfferRef.current) {
-            const buffered = earlyOfferRef.current;
-            earlyOfferRef.current = null;
-            void applyOfferRef.current(buffered);
-          } else if (channelSubscribedRef.current) {
-            startReadyBeacon();
-          }
-        }
-      } else {
-        console.error('[call] accept API error:', res.error);
+      if (!res.ok) {
         prewarmedStreamRef.current?.getTracks().forEach((tr) => tr.stop());
         prewarmedStreamRef.current = null;
 
@@ -974,19 +992,43 @@ export function CallOverlay({
           }
         }
 
-        setMediaError(res.error.message || t.calls.connectionFailedRetry);
+        const errText = `${res.error.code || 'ERROR'}: ${res.error.message || t.calls.connectionFailedRetry}`;
+        showToast(errText, 'error');
+        setMediaError(errText);
         setUiPhase('failed');
+        return;
       }
+
+      callRef.current = res.data;
+      setUiPhase('connecting');
+      onCallUpdated(res.data);
+
+      // Non-blocking remote audio unlock & speaker sink routing (never blocks accept)
+      if (remoteAudioRef.current) {
+        const audioEl = remoteAudioRef.current;
+        audioEl.muted = !speakerEnabled;
+        void applyAudioOutputSink(audioEl)
+          .then(() => audioEl.play().catch(() => {}))
+          .catch(() => {});
+      }
+
+      await establishCallConnection({
+        withVideo: Boolean(res.data.hasVideo),
+        iceRestart: false,
+        overrideActive: true,
+      });
     } catch (err) {
       console.error('[call] accept API exception:', err);
-      setMediaError(
+      const errText =
         err instanceof Error && err.message
-          ? err.message
-          : t.calls.connectionFailedRetry,
-      );
+          ? `ACCEPT_ERROR: ${err.message}`
+          : t.calls.connectionFailedRetry;
+      showToast(errText, 'error');
+      setMediaError(errText);
       setUiPhase('failed');
     } finally {
       window.clearTimeout(abortTimer);
+      window.clearTimeout(hardResetTimer);
       setBusyAction(false);
     }
   };
@@ -1006,7 +1048,7 @@ export function CallOverlay({
       oldTrack.stop();
     }
     try {
-      const camStream = await navigator.mediaDevices.getUserMedia({
+      const camStream = await timedGetUserMedia({
         video: {
           facingMode: { ideal: nextMode },
           width: { ideal: 640 },
@@ -1111,7 +1153,7 @@ export function CallOverlay({
     }
 
     try {
-      const camStream = await navigator.mediaDevices.getUserMedia({
+      const camStream = await timedGetUserMedia({
         video: {
           facingMode: { ideal: callFacingModeRef.current },
           width: { ideal: 640 },

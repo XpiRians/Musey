@@ -58,6 +58,7 @@ import {
   type MentionMeta,
   type MessageItem,
   type MessageKind,
+  type PublicConversationSearchResult,
 } from '@/contracts';
 import {
   cancelPendingAttachmentApi,
@@ -69,11 +70,13 @@ import {
   fetchAttachmentAccessUrlApi,
   fetchMessageByIdApi,
   fetchMessagesApi,
+  joinCommunityApi,
   listCommunityMembersApi,
   listTopicsApi,
   openDirectConversationApi,
   pinConversationMessageApi,
   recordChannelViewsApi,
+  searchPublicCommunitiesApi,
   sendMessageApi,
   toggleReactionApi,
   updateTopicApi,
@@ -142,6 +145,7 @@ interface ChatThreadPanelProps {
   onOpenComments?: (post: MessageItem) => void;
   onOpenProfile?: (userId: string) => void;
   onSelectConversation?: (conversationId: string) => void;
+  onCommunityJoined?: (conversation: ConversationSummary) => void;
   onPeerTypingChange?: (isTyping: boolean) => void;
   onVideoNoteStart?: (onRecorded: (file: File, durationMs: number) => void) => void;
   onVideoNoteGesture?: (
@@ -336,6 +340,127 @@ function inferFallbackMime(file: File, kind: AttachmentKind): string {
   return '';
 }
 
+const MESSAGE_LINK_OR_INVITE_RE =
+  /(https?:\/\/[^\s<>]+)|(@?musey_[A-Za-z0-9_-]+)/g;
+const INVITE_URL_CAPTURE_RE = /\/invite\/(musey_[A-Za-z0-9_-]+)/;
+const TRAILING_URL_PUNCT_RE = /[.,;:!?)\]]+$/;
+
+type MessageTextToken =
+  | { type: 'text'; text: string }
+  | { type: 'invite'; label: string; code: string }
+  | { type: 'link'; label: string; href: string };
+
+function tokenizeMessageText(text: string): MessageTextToken[] {
+  const tokens: MessageTextToken[] = [];
+  let lastIndex = 0;
+  MESSAGE_LINK_OR_INVITE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = MESSAGE_LINK_OR_INVITE_RE.exec(text)) !== null) {
+    const start = match.index;
+    const rawMatch = match[0];
+    const isUrl = Boolean(match[1]);
+
+    if (!isUrl) {
+      const prevChar = start > 0 ? text[start - 1] : '';
+      if (start > 0 && !/[\s(\["'«>,]/.test(prevChar)) {
+        continue;
+      }
+      if (start > lastIndex) {
+        tokens.push({ type: 'text', text: text.slice(lastIndex, start) });
+      }
+      tokens.push({
+        type: 'invite',
+        label: rawMatch,
+        code: rawMatch.replace(/^@+/, ''),
+      });
+      lastIndex = start + rawMatch.length;
+      continue;
+    }
+
+    let cleanUrl = rawMatch;
+    const punctMatch = cleanUrl.match(TRAILING_URL_PUNCT_RE);
+    if (punctMatch) {
+      cleanUrl = cleanUrl.slice(0, cleanUrl.length - punctMatch[0].length);
+    }
+    if (!cleanUrl) continue;
+
+    if (start > lastIndex) {
+      tokens.push({ type: 'text', text: text.slice(lastIndex, start) });
+    }
+
+    const inviteInUrl = cleanUrl.match(INVITE_URL_CAPTURE_RE);
+    if (inviteInUrl) {
+      tokens.push({
+        type: 'invite',
+        label: cleanUrl,
+        code: inviteInUrl[1],
+      });
+    } else {
+      tokens.push({
+        type: 'link',
+        label: cleanUrl,
+        href: cleanUrl,
+      });
+    }
+    lastIndex = start + cleanUrl.length;
+    MESSAGE_LINK_OR_INVITE_RE.lastIndex = lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push({ type: 'text', text: text.slice(lastIndex) });
+  }
+  return tokens;
+}
+
+function FormattedMessageText({
+  text,
+  linkClassName,
+  onInviteClick,
+}: {
+  text: string;
+  linkClassName: string;
+  onInviteClick: (code: string) => void;
+}) {
+  const tokens = tokenizeMessageText(text);
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        if (tok.type === 'invite') {
+          return (
+            <button
+              key={`inv-${idx}`}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInviteClick(tok.code);
+              }}
+              className={linkClassName}
+            >
+              {tok.label}
+            </button>
+          );
+        }
+        if (tok.type === 'link') {
+          return (
+            <a
+              key={`lnk-${idx}`}
+              href={tok.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className={linkClassName}
+            >
+              {tok.label}
+            </a>
+          );
+        }
+        return <span key={`txt-${idx}`}>{tok.text}</span>;
+      })}
+    </>
+  );
+}
+
 export function ChatThreadPanel({
   conversation,
   conversations = [],
@@ -352,6 +477,7 @@ export function ChatThreadPanel({
   onOpenComments,
   onOpenProfile,
   onSelectConversation,
+  onCommunityJoined,
   onPeerTypingChange,
   onVideoNoteStart,
   onVideoNoteGesture,
@@ -360,6 +486,112 @@ export function ChatThreadPanel({
 }: ChatThreadPanelProps) {
   const { locale, t } = useI18n();
   const { showToast } = useToast();
+
+  const [invitePreviewOpen, setInvitePreviewOpen] = useState(false);
+  const [invitePreviewLoading, setInvitePreviewLoading] = useState(false);
+  const [invitePreviewCode, setInvitePreviewCode] = useState('');
+  const [invitePreviewResult, setInvitePreviewResult] =
+    useState<PublicConversationSearchResult | null>(null);
+  const [inviteJoining, setInviteJoining] = useState(false);
+  const inviteLookupAbortRef = useRef<AbortController | null>(null);
+
+  const handleCloseInvitePreview = useCallback(() => {
+    inviteLookupAbortRef.current?.abort();
+    inviteLookupAbortRef.current = null;
+    setInvitePreviewOpen(false);
+    setInvitePreviewLoading(false);
+    setInvitePreviewResult(null);
+  }, []);
+
+  const handleInviteTagClick = useCallback(
+    async (rawCode: string) => {
+      const normalized = rawCode.trim().replace(/^@+/, '');
+      if (!normalized) return;
+
+      inviteLookupAbortRef.current?.abort();
+      const controller = new AbortController();
+      inviteLookupAbortRef.current = controller;
+
+      setInvitePreviewCode(normalized);
+      setInvitePreviewResult(null);
+      setInvitePreviewLoading(true);
+      setInvitePreviewOpen(true);
+
+      try {
+        const res = await searchPublicCommunitiesApi(
+          normalized,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+
+        if (!res.ok || res.meta?.inviteInvalid || res.data.length === 0) {
+          setInvitePreviewOpen(false);
+          setInvitePreviewLoading(false);
+          showToast(t.community.inviteInvalidOrExpired, 'error');
+          return;
+        }
+
+        const match =
+          res.data.find((item) => item.inviteCode === normalized) ??
+          res.data[0];
+        setInvitePreviewResult(match);
+        setInvitePreviewLoading(false);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setInvitePreviewOpen(false);
+        setInvitePreviewLoading(false);
+        showToast(t.community.inviteInvalidOrExpired, 'error');
+      }
+    },
+    [showToast, t.community.inviteInvalidOrExpired],
+  );
+
+  const handleConfirmJoinInvite = useCallback(async () => {
+    if (!invitePreviewResult || inviteJoining) return;
+    const alreadyMember =
+      invitePreviewResult.isMember ||
+      conversations.some((c) => c.id === invitePreviewResult.id);
+
+    if (alreadyMember) {
+      setInvitePreviewOpen(false);
+      onSelectConversation?.(invitePreviewResult.id);
+      return;
+    }
+
+    setInviteJoining(true);
+    try {
+      const res = await joinCommunityApi({
+        code: invitePreviewResult.inviteCode || invitePreviewCode,
+      });
+      if (res.ok) {
+        setInvitePreviewOpen(false);
+        if (onCommunityJoined) {
+          onCommunityJoined(res.data);
+        } else {
+          onSelectConversation?.(res.data.id);
+        }
+      } else {
+        setInvitePreviewOpen(false);
+        showToast(
+          res.error.code === 'NOT_FOUND'
+            ? t.community.inviteInvalidOrExpired
+            : res.error.message || t.community.inviteInvalidOrExpired,
+          'error',
+        );
+      }
+    } finally {
+      setInviteJoining(false);
+    }
+  }, [
+    conversations,
+    inviteJoining,
+    invitePreviewCode,
+    invitePreviewResult,
+    onCommunityJoined,
+    onSelectConversation,
+    showToast,
+    t.community.inviteInvalidOrExpired,
+  ]);
   const composerId = useId();
   const scrollRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -786,6 +1018,7 @@ export function ChatThreadPanel({
       voiceHoldRef.current = null;
       mediaStreamRef.current = null;
       releaseWarmMicStream();
+      inviteLookupAbortRef.current?.abort();
       onGlobalPlaybackChangeRef.current?.(null);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         void audioCtxRef.current.close();
@@ -4122,7 +4355,19 @@ export function ChatThreadPanel({
 
                           {msg.body ? (
                             <div className="flow-root whitespace-pre-wrap break-words">
-                              <span>{msg.body}</span>
+                              <span>
+                                <FormattedMessageText
+                                  text={msg.body}
+                                  linkClassName={
+                                    isOwn && bubbleStyle !== 'minimal'
+                                      ? 'inline cursor-pointer break-all text-left font-medium text-white underline decoration-white/75 underline-offset-2 hover:decoration-white'
+                                      : 'inline cursor-pointer break-all text-left font-medium text-[var(--tg-accent)] hover:underline underline-offset-2'
+                                  }
+                                  onInviteClick={(code) => {
+                                    void handleInviteTagClick(code);
+                                  }}
+                                />
+                              </span>
                               <span
                                 className={`relative top-[3px] float-right mt-1 ml-2.5 inline-flex items-center gap-1 select-none ${
                                   isOwn
@@ -5479,6 +5724,88 @@ export function ChatThreadPanel({
             </button>
           </div>
         </div>
+      </ModalDialog>
+      <ModalDialog
+        open={invitePreviewOpen}
+        onClose={handleCloseInvitePreview}
+        title={t.community.invitePreviewTitle}
+        closeLabel={t.common.close}
+      >
+        {invitePreviewLoading ? (
+          <div className="flex items-center justify-center py-8">
+            <Loader2
+              className="h-6 w-6 animate-spin text-[var(--tg-accent)]"
+              aria-hidden="true"
+            />
+          </div>
+        ) : invitePreviewResult ? (
+          (() => {
+            const isMember =
+              invitePreviewResult.isMember ||
+              conversations.some((c) => c.id === invitePreviewResult.id);
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center gap-3.5">
+                  <UserAvatar
+                    name={invitePreviewResult.title}
+                    avatarUrl={invitePreviewResult.avatarUrl}
+                    size="lg"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex shrink-0 rounded-md bg-[var(--tg-accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tg-accent)]">
+                        {invitePreviewResult.type === 'channel'
+                          ? t.community.channelLabel
+                          : t.community.groupLabel}
+                      </span>
+                      <span className="text-xs text-[var(--tg-text-muted)]">
+                        {formatText(t.community.membersCountLabel, {
+                          count: invitePreviewResult.memberCount,
+                        })}
+                      </span>
+                    </div>
+                    <h3 className="mt-1 truncate text-base font-semibold text-[var(--tg-text-primary)]">
+                      {invitePreviewResult.title}
+                    </h3>
+                  </div>
+                </div>
+
+                {invitePreviewResult.description ? (
+                  <p className="rounded-xl border border-[var(--tg-border)] bg-[var(--tg-bg-elevated)] px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--tg-text-secondary)]">
+                    {invitePreviewResult.description}
+                  </p>
+                ) : null}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCloseInvitePreview}
+                    className="inline-flex h-9 items-center rounded-xl border border-[var(--tg-border-strong)] bg-[var(--tg-bg-elevated)] px-3.5 text-xs font-medium text-[var(--tg-text-primary)] hover:bg-[var(--tg-bg-hover)]"
+                  >
+                    {t.common.close}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inviteJoining}
+                    onClick={() => void handleConfirmJoinInvite()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--tg-accent)] px-4 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-60"
+                  >
+                    {inviteJoining ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : null}
+                    <span>
+                      {isMember
+                        ? t.community.openChatBtn
+                        : inviteJoining
+                          ? t.community.joiningBtn
+                          : t.community.joinBtn}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()
+        ) : null}
       </ModalDialog>
     </div>
   );

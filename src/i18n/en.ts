@@ -725,6 +725,9 @@ export const en: TranslationDictionary = {
     uploadGroupAvatarBtn: 'Change photo',
     membersHiddenNotice: 'Member list is hidden by group administrators.',
     inviteInvalidOrExpired: 'Invite link is invalid or expired.',
+    invitePreviewTitle: 'Invite Preview',
+    openChatBtn: 'Open chat',
+    membersCountLabel: '{count} members',
     adminPerms: {
       canDeleteMessages: 'Delete messages',
       canBanUsers: 'Ban users',

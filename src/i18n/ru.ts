@@ -727,6 +727,9 @@ export const ru: TranslationDictionary = {
     uploadGroupAvatarBtn: 'Обновить фото',
     membersHiddenNotice: 'Список участников скрыт администраторами.',
     inviteInvalidOrExpired: 'Приглашение недействительно или истекло.',
+    invitePreviewTitle: 'Приглашение в чат',
+    openChatBtn: 'Открыть чат',
+    membersCountLabel: '{count} участн.',
     adminPerms: {
       canDeleteMessages: 'Удаление сообщений',
       canBanUsers: 'Блокировка пользователей',

@@ -633,6 +633,9 @@ export interface TranslationDictionary {
     uploadGroupAvatarBtn: string;
     membersHiddenNotice: string;
     inviteInvalidOrExpired: string;
+    invitePreviewTitle: string;
+    openChatBtn: string;
+    membersCountLabel: string;
     adminPerms: {
       canDeleteMessages: string;
       canBanUsers: string;

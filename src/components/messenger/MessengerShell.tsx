@@ -2870,6 +2870,17 @@ export function MessengerShell({
                 onOpenComments={(post) => setCommentsPost(post)}
                 onOpenProfile={setProfileModalUserId}
                 onSelectConversation={handleSelectConversation}
+                onCommunityJoined={(conv) => {
+                  setConversations((prev) =>
+                    sortByRecent([
+                      conv,
+                      ...prev.filter((item) => item.id !== conv.id),
+                    ]),
+                  );
+                  setActiveSection('chats');
+                  setSelectedConversationId(conv.id);
+                  setMobilePane('workspace');
+                }}
                 onPeerTypingChange={(isTyping) => {
                   const conv = activeConversation;
                   const peerBlocked = conv.peer
