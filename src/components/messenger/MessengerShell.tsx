@@ -93,9 +93,13 @@ import {
   useColorSchemeState,
 } from '@/client/theme';
 import {
-  acquireCallMediaStream,
+  applyAudioOutputSink,
+  getStoredAudioOutputId,
+  isSetSinkIdSupported,
+} from '@/client/audio-devices';
+import {
+  acquireCallMediaStreamSafe,
   clearStashedCallStream,
-  describeCallMediaError,
   stashCallMediaStream,
 } from '@/client/call-media';
 import { useSwipeBack } from '@/client/use-swipe-back';
@@ -218,6 +222,33 @@ function playNotificationTone(isCall = false) {
     gain.gain.setValueAtTime(0.06, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + (isCall ? 0.34 : 0.22));
     osc.connect(gain);
+    const durationMs = isCall ? 420 : 280;
+    const preferredSinkId = getStoredAudioOutputId();
+    if (
+      preferredSinkId &&
+      isSetSinkIdSupported() &&
+      typeof ctx.createMediaStreamDestination === 'function'
+    ) {
+      const dest = ctx.createMediaStreamDestination();
+      gain.connect(dest);
+      const toneEl = new Audio();
+      toneEl.srcObject = dest.stream;
+      osc.start(now);
+      osc.stop(now + (isCall ? 0.36 : 0.24));
+      void applyAudioOutputSink(toneEl, preferredSinkId).finally(() => {
+        void toneEl.play().catch(() => {});
+        window.setTimeout(() => {
+          toneEl.pause();
+          toneEl.srcObject = null;
+          try {
+            gain.disconnect(dest);
+          } catch {
+            // Ignore cleanup disconnect.
+          }
+        }, durationMs);
+      });
+      return;
+    }
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + (isCall ? 0.36 : 0.24));
@@ -1565,22 +1596,21 @@ export function MessengerShell({
 
       let effectiveVideo = hasVideo;
       try {
-        // Request mic/cam right inside user click gesture so Safari/Chrome never silently block
-        const acquired = await acquireCallMediaStream(hasVideo, 'user');
+        // Request mic/cam right inside user click gesture; fall back cleanly to recvonly if missing
+        const acquired = await acquireCallMediaStreamSafe(hasVideo, 'user');
         effectiveVideo = acquired.videoGranted;
-        stashCallMediaStream(acquired.stream);
-        if (hasVideo && !acquired.videoGranted) {
+        if (acquired.stream) {
+          stashCallMediaStream(acquired.stream);
+        }
+        if (!acquired.audioGranted) {
+          showToast(t.calls.recvOnlyNotice, 'info');
+        } else if (hasVideo && !acquired.videoGranted) {
           showToast(t.calls.cameraFallbackNotice, 'info');
         }
       } catch (err) {
-        const msg = describeCallMediaError(err, t.calls);
-        console.error('[call] prewarm getUserMedia failed:', err);
-        setCallBannerError(msg);
-        showToast(msg, 'error');
-        window.setTimeout(() => setCallBannerError(null), 5000);
-        startingCallRef.current = false;
-        setStartingCall(false);
-        return;
+        console.warn('[call] prewarm media skipped, continuing recvonly:', err);
+        effectiveVideo = false;
+        showToast(t.calls.recvOnlyNotice, 'info');
       }
 
       const controller = new AbortController();

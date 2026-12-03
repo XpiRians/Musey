@@ -83,6 +83,11 @@ import {
   getPatternDataUri,
   WALLPAPER_GRADIENTS,
 } from '@/client/appearance';
+import {
+  AUDIO_DEVICES_CHANGED_EVENT,
+  buildAudioConstraints,
+  getStoredAudioInputId,
+} from '@/client/audio-devices';
 import { optimizePhotoBeforeUpload } from '@/client/media-optimizer';
 import {
   getSupabaseBrowserClient,
@@ -701,14 +706,23 @@ export function ChatThreadPanel({
     if (warmMicPromiseRef.current) {
       return warmMicPromiseRef.current;
     }
-    const pending = navigator.mediaDevices
-      .getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      })
+    const storedMicId = getStoredAudioInputId();
+    const requestStream = async (): Promise<MediaStream> => {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: buildAudioConstraints(storedMicId),
+        });
+      } catch (err) {
+        if (storedMicId) {
+          console.warn('[voice] preferred mic failed, retrying default audio:', err);
+          return await navigator.mediaDevices.getUserMedia({
+            audio: buildAudioConstraints(null),
+          });
+        }
+        throw err;
+      }
+    };
+    const pending = requestStream()
       .then((stream) => {
         warmMicStreamRef.current = stream;
         warmMicPromiseRef.current = null;
@@ -722,6 +736,21 @@ export function ChatThreadPanel({
     warmMicPromiseRef.current = pending;
     return pending;
   }, [scheduleWarmMicIdleRelease]);
+
+  useEffect(() => {
+    const handleDeviceChange = () => {
+      if (
+        !mediaRecorderRef.current ||
+        mediaRecorderRef.current.state === 'inactive'
+      ) {
+        releaseWarmMicStream();
+      }
+    };
+    window.addEventListener(AUDIO_DEVICES_CHANGED_EVENT, handleDeviceChange);
+    return () => {
+      window.removeEventListener(AUDIO_DEVICES_CHANGED_EVENT, handleDeviceChange);
+    };
+  }, [releaseWarmMicStream]);
 
   useEffect(() => {
     stagedRef.current = stagedAttachments;

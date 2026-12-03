@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Pause, Play } from 'lucide-react';
 import { formatDurationMs, type AttachmentMeta } from '@/contracts';
+import {
+  AUDIO_DEVICES_CHANGED_EVENT,
+  applyAudioOutputSink,
+} from '@/client/audio-devices';
 import { formatText } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 
@@ -146,6 +150,19 @@ export function VoiceMessagePlayer({
   }, [applyRate, speed]);
 
   useEffect(() => {
+    const syncSink = () => {
+      if (audioRef.current) {
+        void applyAudioOutputSink(audioRef.current);
+      }
+    };
+    syncSink();
+    window.addEventListener(AUDIO_DEVICES_CHANGED_EVENT, syncSink);
+    return () => {
+      window.removeEventListener(AUDIO_DEVICES_CHANGED_EVENT, syncSink);
+    };
+  }, []);
+
+  useEffect(() => {
     const onSpeedEvent = (e: Event) => {
       const next = (e as CustomEvent<VoicePlaybackSpeed>).detail;
       if (
@@ -274,6 +291,7 @@ export function VoiceMessagePlayer({
         });
       }
       try {
+        await applyAudioOutputSink(audio);
         await audio.play();
         setPlaying(true);
         setHasStarted(true);

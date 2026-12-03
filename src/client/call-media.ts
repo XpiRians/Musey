@@ -1,5 +1,10 @@
 'use client';
 
+import {
+  buildAudioConstraints,
+  getStoredAudioInputId,
+} from './audio-devices';
+
 let stashedCallStream: MediaStream | null = null;
 
 export function stashCallMediaStream(stream: MediaStream | null) {
@@ -72,49 +77,120 @@ export function describeCallMediaError(
   return callsStrings.micPermissionError;
 }
 
+export interface SafeCallMediaResult {
+  stream: MediaStream | null;
+  audioGranted: boolean;
+  videoGranted: boolean;
+  error: unknown;
+}
+
+/**
+ * Fault-tolerant getUserMedia wrapper for calls:
+ * 1) Tries chosen microphone deviceId (+ video if requested).
+ * 2) Retries without deviceId ({ audio: true }) if chosen device fails/disconnects.
+ * 3) If video is denied, falls back to audio-only.
+ * 4) If microphone is absent/busy/denied, returns { stream: null, audioGranted: false }
+ *    so WebRTC can still proceed in recvonly mode and receive peer audio!
+ */
+export async function acquireCallMediaStreamSafe(
+  withVideo: boolean,
+  facingMode: 'user' | 'environment' = 'user',
+): Promise<SafeCallMediaResult> {
+  if (
+    typeof window !== 'undefined' &&
+    (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
+  ) {
+    return {
+      stream: null,
+      audioGranted: false,
+      videoGranted: false,
+      error: new Error('MEDIA_UNSUPPORTED'),
+    };
+  }
+
+  const preferredMic = getStoredAudioInputId();
+  const audioConstraint = buildAudioConstraints(preferredMic);
+  const videoConstraint: MediaTrackConstraints | false = withVideo
+    ? {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      }
+    : false;
+
+  // Attempt 1: Preferred audio (+ video if needed)
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraint,
+      video: videoConstraint,
+    });
+    return {
+      stream,
+      audioGranted: stream.getAudioTracks().length > 0,
+      videoGranted: stream.getVideoTracks().length > 0,
+      error: null,
+    };
+  } catch (firstErr) {
+    console.warn('[call] getUserMedia attempt 1 failed:', firstErr);
+
+    // Attempt 2: Drop custom deviceId and retry { audio: true } (+ video if needed)
+    if (preferredMic) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: videoConstraint,
+        });
+        return {
+          stream,
+          audioGranted: stream.getAudioTracks().length > 0,
+          videoGranted: stream.getVideoTracks().length > 0,
+          error: null,
+        };
+      } catch (secondErr) {
+        console.warn('[call] getUserMedia fallback without deviceId failed:', secondErr);
+      }
+    }
+
+    // Attempt 3: If video call failed (camera missing/blocked), fall back to audio-only { audio: true }
+    if (withVideo) {
+      try {
+        const audioOnly = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+        return {
+          stream: audioOnly,
+          audioGranted: audioOnly.getAudioTracks().length > 0,
+          videoGranted: false,
+          error: firstErr,
+        };
+      } catch (audioErr) {
+        console.warn('[call] audio-only getUserMedia failed:', audioErr);
+        return {
+          stream: null,
+          audioGranted: false,
+          videoGranted: false,
+          error: audioErr,
+        };
+      }
+    }
+
+    return {
+      stream: null,
+      audioGranted: false,
+      videoGranted: false,
+      error: firstErr,
+    };
+  }
+}
+
 export async function acquireCallMediaStream(
   withVideo: boolean,
   facingMode: 'user' | 'environment' = 'user',
 ): Promise<{ stream: MediaStream; videoGranted: boolean }> {
-  if (
-    typeof window !== 'undefined' &&
-    !window.isSecureContext
-  ) {
-    throw new Error('MEDIA_UNSUPPORTED');
+  const res = await acquireCallMediaStreamSafe(withVideo, facingMode);
+  if (!res.stream) {
+    throw res.error ?? new Error('MEDIA_UNSUPPORTED');
   }
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error('MEDIA_UNSUPPORTED');
-  }
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: withVideo
-        ? {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-          }
-        : false,
-    });
-    return { stream, videoGranted: withVideo };
-  } catch (err) {
-    if (withVideo) {
-      const audioOnly = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-      console.warn('[call] video track denied/unavailable, fallback to audio-only:', err);
-      return { stream: audioOnly, videoGranted: false };
-    }
-    throw err;
-  }
+  return { stream: res.stream, videoGranted: res.videoGranted };
 }

@@ -17,14 +17,18 @@ import {
 import { REALTIME_CHANNELS, type CallSessionDto } from '@/contracts';
 import {
   fetchCallIceServersApi,
+  listCallsApi,
   updateCallActionApi,
 } from '@/client/api-client';
 import {
-  acquireCallMediaStream,
+  AUDIO_DEVICES_CHANGED_EVENT,
+  applyAudioOutputSink,
+} from '@/client/audio-devices';
+import {
+  acquireCallMediaStreamSafe,
   buildFallbackIceServers,
   clearStashedCallStream,
   consumeStashedCallStream,
-  describeCallMediaError,
 } from '@/client/call-media';
 import {
   getSupabaseBrowserClient,
@@ -88,6 +92,18 @@ export function CallOverlay({
   > | null>(null);
   const channelSubscribedRef = useRef(false);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const earlyOfferRef = useRef<{
+    from?: string;
+    sdp: RTCSessionDescriptionInit;
+    hasVideo?: boolean;
+  } | null>(null);
+  const applyOfferRef = useRef<
+    ((data: {
+      from?: string;
+      sdp: RTCSessionDescriptionInit;
+      hasVideo?: boolean;
+    }) => Promise<void>) | null
+  >(null);
   const peerReadyRef = useRef(false);
   const offerInFlightRef = useRef(false);
   const readyBeaconTimerRef = useRef<number | null>(null);
@@ -266,16 +282,60 @@ export function CallOverlay({
     };
   }, [isCaller]);
 
-  // Sync speaker mute/volume to remote audio element (remote video stays muted to avoid double audio block)
+  // Sync speaker mute/volume & output device to remote audio element
   useEffect(() => {
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = !speakerEnabled;
-      remoteAudioRef.current.volume = speakerEnabled ? 1 : 0;
-    }
-  }, [speakerEnabled]);
+    const el = remoteAudioRef.current;
+    if (!el) return;
+    el.muted = !speakerEnabled;
+    el.volume = speakerEnabled ? 1 : 0;
+  }, [speakerEnabled, minimized]);
+
+  useEffect(() => {
+    const syncSink = () => {
+      if (remoteAudioRef.current) {
+        void applyAudioOutputSink(remoteAudioRef.current);
+      }
+    };
+    syncSink();
+    window.addEventListener(AUDIO_DEVICES_CHANGED_EVENT, syncSink);
+    return () => {
+      window.removeEventListener(AUDIO_DEVICES_CHANGED_EVENT, syncSink);
+    };
+  }, [minimized]);
+
+  const ensureRecvOnlyTransceivers = useCallback(
+    (pc: RTCPeerConnection, withVideo: boolean) => {
+      const transceivers = pc.getTransceivers();
+      const hasAudioTransceiver = transceivers.some(
+        (tr) =>
+          tr.sender.track?.kind === 'audio' || tr.receiver.track?.kind === 'audio',
+      );
+      if (!hasAudioTransceiver) {
+        try {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        } catch (err) {
+          console.warn('[call] addTransceiver(audio, recvonly) failed:', err);
+        }
+      }
+      if (withVideo) {
+        const hasVideoTransceiver = transceivers.some(
+          (tr) =>
+            tr.sender.track?.kind === 'video' || tr.receiver.track?.kind === 'video',
+        );
+        if (!hasVideoTransceiver) {
+          try {
+            pc.addTransceiver('video', { direction: 'recvonly' });
+          } catch (err) {
+            console.warn('[call] addTransceiver(video, recvonly) failed:', err);
+          }
+        }
+      }
+    },
+    [],
+  );
 
   const attachLocalTracksToPc = useCallback(
-    async (withVideo: boolean): Promise<MediaStream> => {
+    async (withVideo: boolean): Promise<MediaStream | null> => {
       let stream =
         localStreamRef.current ??
         prewarmedStreamRef.current ??
@@ -286,12 +346,15 @@ export function CallOverlay({
         !stream ||
         !stream.getTracks().some((tItem) => tItem.readyState === 'live')
       ) {
-        const acquired = await acquireCallMediaStream(
+        const acquired = await acquireCallMediaStreamSafe(
           withVideo,
           callFacingModeRef.current,
         );
         stream = acquired.stream;
-        if (withVideo && !acquired.videoGranted) {
+        if (!acquired.audioGranted) {
+          setMicMuted(true);
+          setMediaError(tCallsRef.current.recvOnlyNotice);
+        } else if (withVideo && !acquired.videoGranted) {
           setVideoEnabled(false);
           setMediaError(tCallsRef.current.cameraFallbackNotice);
         }
@@ -304,19 +367,24 @@ export function CallOverlay({
 
       const pc = pcRef.current;
       if (pc) {
-        const existingSenders = pc.getSenders();
-        for (const track of stream.getTracks()) {
-          const alreadyAdded = existingSenders.some(
-            (s) => s.track?.id === track.id,
-          );
-          if (!alreadyAdded) {
-            pc.addTrack(track, stream);
+        if (stream) {
+          const existingSenders = pc.getSenders();
+          for (const track of stream.getTracks()) {
+            const alreadyAdded = existingSenders.some(
+              (s) => s.track?.id === track.id,
+            );
+            if (!alreadyAdded) {
+              pc.addTrack(track, stream);
+            }
           }
+        }
+        if (!stream || stream.getAudioTracks().length === 0) {
+          ensureRecvOnlyTransceivers(pc, withVideo);
         }
       }
       return stream;
     },
-    [],
+    [ensureRecvOnlyTransceivers],
   );
 
   const sendOfferNow = useCallback(
@@ -489,10 +557,13 @@ export function CallOverlay({
             remoteAudioStream.addTrack(event.track);
           }
           if (remoteAudioRef.current) {
-            remoteAudioRef.current.srcObject = remoteAudioStream;
-            remoteAudioRef.current.muted = !speakerEnabledRef.current;
-            void remoteAudioRef.current.play().catch((err) => {
-              console.warn('[call] remote audio play blocked:', err);
+            const audioEl = remoteAudioRef.current;
+            audioEl.srcObject = remoteAudioStream;
+            audioEl.muted = !speakerEnabledRef.current;
+            void applyAudioOutputSink(audioEl).finally(() => {
+              void audioEl.play().catch((err) => {
+                console.warn('[call] remote audio play blocked:', err);
+              });
             });
           }
         }
@@ -548,6 +619,51 @@ export function CallOverlay({
         }
       };
 
+      const applyOfferAndSendAnswer = async (data: {
+        from?: string;
+        sdp: RTCSessionDescriptionInit;
+        hasVideo?: boolean;
+      }) => {
+        console.info(`[call] applying offer hasVideo=${data.hasVideo}`);
+        stopReadyBeacon();
+        startConnectGuard();
+        setUiPhase('connecting');
+        try {
+          if (!localStreamRef.current && !isCaller) {
+            await attachLocalTracksToPc(Boolean(callRef.current.hasVideo));
+          } else if (
+            !localStreamRef.current ||
+            localStreamRef.current.getAudioTracks().length === 0
+          ) {
+            ensureRecvOnlyTransceivers(pc, Boolean(callRef.current.hasVideo));
+          }
+          if (data.hasVideo !== undefined) {
+            setPeerVideoEnabled(Boolean(data.hasVideo));
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          await flushCandidates(pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          const res = await channel.send({
+            type: 'broadcast',
+            event: 'answer',
+            payload: {
+              from: currentUserId,
+              sdp: pc.localDescription ?? answer,
+              hasVideo: Boolean(
+                localStreamRef.current?.getVideoTracks().length,
+              ),
+            },
+          });
+          console.info(`[call] sent answer result=${String(res)}`);
+        } catch (err) {
+          console.error('[call] handle offer error:', err);
+          setUiPhase('failed');
+          setMediaError(tCallsRef.current.connectionFailedRetry);
+        }
+      };
+      applyOfferRef.current = applyOfferAndSendAnswer;
+
       channel
         .on('broadcast', { event: 'ready' }, ({ payload }) => {
           const data = payload as { from?: string };
@@ -560,13 +676,9 @@ export function CallOverlay({
             }
             setUiPhase('connecting');
             startConnectGuard();
-            void attachLocalTracksToPc(Boolean(callRef.current.hasVideo))
-              .then(() => sendOfferNow(false))
-              .catch((err) => {
-                console.error('[call] caller attachLocalTracks error:', err);
-                setMediaError(describeCallMediaError(err, tCallsRef.current));
-                setUiPhase('failed');
-              });
+            void attachLocalTracksToPc(Boolean(callRef.current.hasVideo)).then(
+              () => sendOfferNow(false),
+            );
           }
         })
         .on('broadcast', { event: 'offer' }, async ({ payload }) => {
@@ -577,42 +689,21 @@ export function CallOverlay({
           };
           if (!data?.sdp || data.from === currentUserId) return;
           if (!isCaller && callRef.current.status === 'ringing') {
-            //Wait until user accepts before sending answer
-            console.info('[call] received early offer while still ringing');
+            // Save early offer so accepting answers immediately without waiting for re-broadcast
+            console.info('[call] buffered early offer while still ringing');
+            earlyOfferRef.current = {
+              from: data.from,
+              sdp: data.sdp,
+              hasVideo: data.hasVideo,
+            };
             return;
           }
-          console.info(`[call] received offer hasVideo=${data.hasVideo}`);
-          stopReadyBeacon();
-          startConnectGuard();
-          setUiPhase('connecting');
-          try {
-            if (!localStreamRef.current && !isCaller) {
-              await attachLocalTracksToPc(Boolean(callRef.current.hasVideo));
-            }
-            if (data.hasVideo !== undefined) {
-              setPeerVideoEnabled(Boolean(data.hasVideo));
-            }
-            await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-            await flushCandidates(pc);
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            const res = await channel.send({
-              type: 'broadcast',
-              event: 'answer',
-              payload: {
-                from: currentUserId,
-                sdp: pc.localDescription ?? answer,
-                hasVideo: Boolean(
-                  localStreamRef.current?.getVideoTracks().length,
-                ),
-              },
-            });
-            console.info(`[call] sent answer result=${String(res)}`);
-          } catch (err) {
-            console.error('[call] handle offer error:', err);
-            setUiPhase('failed');
-            setMediaError(tCallsRef.current.connectionFailedRetry);
-          }
+          earlyOfferRef.current = null;
+          await applyOfferAndSendAnswer({
+            from: data.from,
+            sdp: data.sdp,
+            hasVideo: data.hasVideo,
+          });
         })
         .on('broadcast', { event: 'answer' }, async ({ payload }) => {
           const data = payload as {
@@ -670,16 +761,7 @@ export function CallOverlay({
         });
 
       if (isCaller || currentCall.status === 'active') {
-        try {
-          await attachLocalTracksToPc(Boolean(currentCall.hasVideo));
-        } catch (err) {
-          console.error('[call] local media capture failed:', err);
-          if (!cancelled) {
-            setMediaError(describeCallMediaError(err, tCallsRef.current));
-            setUiPhase('failed');
-          }
-          return;
-        }
+        await attachLocalTracksToPc(Boolean(currentCall.hasVideo));
       }
 
       if (cancelled) return;
@@ -693,13 +775,25 @@ export function CallOverlay({
         if (status === 'SUBSCRIBED') {
           if (!isCaller && callRef.current.status === 'active') {
             startConnectGuard();
-            startReadyBeacon();
+            void attachLocalTracksToPc(Boolean(callRef.current.hasVideo)).then(
+              () => {
+                if (earlyOfferRef.current && applyOfferRef.current) {
+                  const buffered = earlyOfferRef.current;
+                  earlyOfferRef.current = null;
+                  void applyOfferRef.current(buffered);
+                } else {
+                  startReadyBeacon();
+                }
+              },
+            );
           } else if (
             isCaller &&
             (callRef.current.status === 'active' || peerReadyRef.current)
           ) {
             startConnectGuard();
-            void sendOfferNow(false);
+            void attachLocalTracksToPc(Boolean(callRef.current.hasVideo)).then(
+              () => sendOfferNow(false),
+            );
           }
         }
       });
@@ -709,6 +803,8 @@ export function CallOverlay({
       cancelled = true;
       channelRef.current = null;
       channelSubscribedRef.current = false;
+      applyOfferRef.current = null;
+      earlyOfferRef.current = null;
       void supabase.removeChannel(channel);
       cleanupMediaAndRtc();
     };
@@ -717,6 +813,7 @@ export function CallOverlay({
     call.id,
     cleanupMediaAndRtc,
     currentUserId,
+    ensureRecvOnlyTransceivers,
     isCaller,
     sendOfferNow,
     startReadyBeacon,
@@ -730,26 +827,42 @@ export function CallOverlay({
     console.info(`[call] session became active role=${isCaller ? 'caller' : 'callee'}`);
 
     if (!isCaller) {
-      void attachLocalTracksToPc(Boolean(call.hasVideo))
-        .then(() => {
+      void attachLocalTracksToPc(Boolean(call.hasVideo)).then(() => {
+        if (earlyOfferRef.current && applyOfferRef.current) {
+          const buffered = earlyOfferRef.current;
+          earlyOfferRef.current = null;
+          void applyOfferRef.current(buffered);
+        } else {
           startReadyBeacon();
-        })
-        .catch((err) => {
-          console.error('[call] callee attachLocalTracks on active error:', err);
-          setMediaError(describeCallMediaError(err, tCallsRef.current));
-          setUiPhase('failed');
-        });
+        }
+      });
+
+      const syncFallbackTimer = window.setTimeout(() => {
+        const pc = pcRef.current;
+        if (!pc?.remoteDescription && callRef.current.status === 'active') {
+          void listCallsApi().then((res) => {
+            if (!res.ok) return;
+            const latest = res.data.find((c) => c.id === callRef.current.id);
+            if (!latest || latest.status === 'ended' || latest.status === 'declined') {
+              cleanupMediaAndRtc();
+              onCloseRef.current();
+            }
+          });
+        }
+      }, 2500);
+      return () => {
+        window.clearTimeout(syncFallbackTimer);
+      };
     } else if (peerReadyRef.current && channelSubscribedRef.current) {
-      void attachLocalTracksToPc(Boolean(call.hasVideo))
-        .then(() => sendOfferNow(false))
-        .catch((err) => {
-          console.error('[call] caller sendOffer on active error:', err);
-        });
+      void attachLocalTracksToPc(Boolean(call.hasVideo)).then(() =>
+        sendOfferNow(false),
+      );
     }
   }, [
     attachLocalTracksToPc,
     call.hasVideo,
     call.status,
+    cleanupMediaAndRtc,
     isCaller,
     sendOfferNow,
     startReadyBeacon,
@@ -766,8 +879,8 @@ export function CallOverlay({
       } else {
         startReadyBeacon();
       }
-    } catch (err) {
-      setMediaError(describeCallMediaError(err, tCallsRef.current));
+    } catch {
+      setMediaError(tCallsRef.current.connectionFailedRetry);
       setUiPhase('failed');
     }
   };
@@ -778,32 +891,38 @@ export function CallOverlay({
     setBusyAction(true);
     setMediaError(null);
 
-    // Unlock audio element directly within touch/click gesture
+    // Unlock audio element & bind preferred speaker directly within click gesture
     if (remoteAudioRef.current) {
       try {
         remoteAudioRef.current.muted = !speakerEnabled;
+        await applyAudioOutputSink(remoteAudioRef.current);
         await remoteAudioRef.current.play().catch(() => {});
       } catch {
         // Ignore silent unlock pre-track.
       }
     }
 
+    let acquiredAudio = false;
     try {
-      const acquired = await acquireCallMediaStream(
+      const acquired = await acquireCallMediaStreamSafe(
         Boolean(call.hasVideo),
         callFacingModeRef.current,
       );
-      prewarmedStreamRef.current = acquired.stream;
-      if (call.hasVideo && !acquired.videoGranted) {
+      acquiredAudio = acquired.audioGranted;
+      if (acquired.stream) {
+        prewarmedStreamRef.current = acquired.stream;
+      }
+      if (!acquired.audioGranted) {
+        setMicMuted(true);
+        setMediaError(t.calls.recvOnlyNotice);
+      } else if (call.hasVideo && !acquired.videoGranted) {
         setVideoEnabled(false);
         setMediaError(t.calls.cameraFallbackNotice);
       }
     } catch (err) {
-      console.error('[call] accept getUserMedia error:', err);
-      setMediaError(describeCallMediaError(err, t.calls));
-      setUiPhase('failed');
-      setBusyAction(false);
-      return;
+      console.warn('[call] accept media fallback recvonly:', err);
+      setMicMuted(true);
+      setMediaError(t.calls.recvOnlyNotice);
     }
 
     const controller = new AbortController();
@@ -817,14 +936,55 @@ export function CallOverlay({
       );
       if (res.ok) {
         console.info('[call] accept API succeeded, status active');
+        if (!acquiredAudio) {
+          setMicMuted(true);
+        }
+        setUiPhase('connecting');
         onCallUpdated(res.data);
+
+        // Attach tracks or recvonly transceivers right away and consume any buffered early offer
+        if (pcRef.current) {
+          await attachLocalTracksToPc(Boolean(res.data.hasVideo));
+          if (earlyOfferRef.current && applyOfferRef.current) {
+            const buffered = earlyOfferRef.current;
+            earlyOfferRef.current = null;
+            void applyOfferRef.current(buffered);
+          } else if (channelSubscribedRef.current) {
+            startReadyBeacon();
+          }
+        }
       } else {
         console.error('[call] accept API error:', res.error);
         prewarmedStreamRef.current?.getTracks().forEach((tr) => tr.stop());
         prewarmedStreamRef.current = null;
+
+        if (!controller.signal.aborted) {
+          const checkRes = await listCallsApi().catch(() => null);
+          const stillOpen = checkRes?.ok
+            ? checkRes.data.find(
+                (c) =>
+                  c.id === call.id &&
+                  (c.status === 'ringing' || c.status === 'active'),
+              )
+            : undefined;
+          if (checkRes?.ok && !stillOpen) {
+            cleanupMediaAndRtc();
+            onClose();
+            return;
+          }
+        }
+
         setMediaError(res.error.message || t.calls.connectionFailedRetry);
         setUiPhase('failed');
       }
+    } catch (err) {
+      console.error('[call] accept API exception:', err);
+      setMediaError(
+        err instanceof Error && err.message
+          ? err.message
+          : t.calls.connectionFailedRetry,
+      );
+      setUiPhase('failed');
     } finally {
       window.clearTimeout(abortTimer);
       setBusyAction(false);
@@ -882,10 +1042,43 @@ export function CallOverlay({
     }
   };
 
-  const handleToggleMic = () => {
+  const handleToggleMic = async () => {
+    const existingAudio = localStreamRef.current?.getAudioTracks() ?? [];
+    if (micMuted && existingAudio.length === 0) {
+      const acquired = await acquireCallMediaStreamSafe(
+        false,
+        callFacingModeRef.current,
+      );
+      if (acquired.audioGranted && acquired.stream) {
+        const audioTrack = acquired.stream.getAudioTracks()[0];
+        if (audioTrack) {
+          if (!localStreamRef.current) {
+            localStreamRef.current = new MediaStream();
+          }
+          localStreamRef.current.addTrack(audioTrack);
+          const pc = pcRef.current;
+          if (pc) {
+            const audioSender = pc
+              .getSenders()
+              .find((s) => s.track?.kind === 'audio' || !s.track);
+            if (audioSender) {
+              await audioSender.replaceTrack(audioTrack);
+            } else {
+              pc.addTrack(audioTrack, localStreamRef.current);
+            }
+          }
+          setMicMuted(false);
+          setMediaError(null);
+          return;
+        }
+      }
+      setMediaError(tCallsRef.current.recvOnlyNotice);
+      return;
+    }
+
     const nextMuted = !micMuted;
     setMicMuted(nextMuted);
-    localStreamRef.current?.getAudioTracks().forEach((track) => {
+    existingAudio.forEach((track) => {
       track.enabled = !nextMuted;
     });
   };
@@ -948,8 +1141,8 @@ export function CallOverlay({
         event: 'media-state',
         payload: { from: currentUserId, videoEnabled: true },
       });
-    } catch (err) {
-      setMediaError(describeCallMediaError(err, t.calls));
+    } catch {
+      setMediaError(tCallsRef.current.cameraFallbackNotice);
     }
   };
 
@@ -1171,7 +1364,7 @@ export function CallOverlay({
             <>
               <button
                 type="button"
-                onClick={handleToggleMic}
+                onClick={() => void handleToggleMic()}
                 aria-label={micMuted ? t.calls.unmuteMic : t.calls.muteMic}
                 className={`flex h-12 w-12 items-center justify-center rounded-full border transition-all ${
                   micMuted

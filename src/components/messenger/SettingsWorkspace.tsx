@@ -46,6 +46,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 import { ModalDialog } from '@/components/common/ModalDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { AppearanceSettingsPanel } from './AppearanceSettingsPanel';
+import { AudioDevicesSettingsCard } from './AudioDevicesSettingsCard';
 import { AvatarCropModal } from './AvatarCropModal';
 import { PrivacySettingsTab } from './PrivacySettingsTab';
 import type { SettingsTab } from './types';
@@ -658,6 +659,8 @@ export function SettingsWorkspace({
               </p>
             ) : null}
           </fieldset>
+
+          <AudioDevicesSettingsCard />
         </div>
       </div>
 

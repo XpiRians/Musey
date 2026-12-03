@@ -9,6 +9,8 @@ const ALLOWED_PERMISSIONS = new Set([
   'media',
   'microphone',
   'camera',
+  'audioCapture',
+  'videoCapture',
   'notifications',
   'clipboard-sanitized-write',
   'fullscreen',
@@ -120,19 +122,26 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
-  session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
     if (!ALLOWED_PERMISSIONS.has(permission)) return false;
-    return isSameAppOrigin(requestingOrigin);
+    const targetUrl = requestingOrigin || webContents?.getURL() || '';
+    return isSameAppOrigin(targetUrl);
   });
 
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     if (!ALLOWED_PERMISSIONS.has(permission)) {
       callback(false);
       return;
     }
-    const currentUrl = webContents.getURL();
-    callback(isSameAppOrigin(currentUrl));
+    const targetUrl = details?.requestingUrl || webContents.getURL();
+    callback(isSameAppOrigin(targetUrl));
   });
+
+  if (typeof session.defaultSession.setDevicePermissionHandler === 'function') {
+    session.defaultSession.setDevicePermissionHandler((details) =>
+      isSameAppOrigin(details?.origin || ''),
+    );
+  }
 
   buildAppMenu();
   createWindow();

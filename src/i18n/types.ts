@@ -676,6 +676,7 @@ export interface TranslationDictionary {
     callPrivacyBlocked: string;
     callRequestTimeout: string;
     cameraFallbackNotice: string;
+    recvOnlyNotice: string;
     startVoiceCall: string;
     startVideoCall: string;
     acceptCall: string;
@@ -783,6 +784,19 @@ export interface TranslationDictionary {
     movePhotoRight: string;
     moreBtn: string;
     tabEmptyNotice: string;
+  };
+  audioSettings: {
+    title: string;
+    subtitle: string;
+    refreshBtn: string;
+    micLabel: string;
+    speakerLabel: string;
+    systemDefault: string;
+    testMicBtn: string;
+    stopTestMicBtn: string;
+    testSpeakerBtn: string;
+    sinkUnsupportedNote: string;
+    micPermissionNeeded: string;
   };
 }
 
