@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Download,
   Loader2,
-  Shield,
   Star,
   Trash2,
   X,
@@ -24,7 +23,6 @@ interface AvatarLightboxModalProps {
   isOwnProfile?: boolean;
   onClose: () => void;
   onMakePrimary?: (photoId: string) => Promise<void>;
-  onMakeFallback?: (photoId: string) => Promise<void>;
   onDeletePhoto?: (photoId: string) => Promise<void>;
   onMoveLeft?: (photoId: string) => Promise<void>;
   onMoveRight?: (photoId: string) => Promise<void>;
@@ -38,7 +36,6 @@ export function AvatarLightboxModal({
   isOwnProfile = false,
   onClose,
   onMakePrimary,
-  onMakeFallback,
   onDeletePhoto,
   onMoveLeft,
   onMoveRight,
@@ -260,30 +257,6 @@ export function AvatarLightboxModal({
               <Star className="h-3.5 w-3.5" />
             )}
             <span>{t.privacy.makePrimaryBtn}</span>
-          </button>
-        ) : null}
-
-        {current.isPublicFallback ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-400/40 bg-teal-500/25 px-3 py-1.5 text-xs font-semibold text-teal-100">
-            <Shield className="h-3.5 w-3.5" />
-            {t.privacy.fallbackBadge}
-          </span>
-        ) : canManage && onMakeFallback ? (
-          <button
-            type="button"
-            disabled={busyId === current.id}
-            onClick={async () => {
-              setBusyId(current.id);
-              try {
-                await onMakeFallback(current.id);
-              } finally {
-                setBusyId(null);
-              }
-            }}
-            className="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-60"
-          >
-            <Shield className="h-3.5 w-3.5" />
-            <span>{t.privacy.makeFallbackBtn}</span>
           </button>
         ) : null}
 

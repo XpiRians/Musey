@@ -133,9 +133,9 @@ export function SettingsWorkspace({
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [avatarSuccess, setAvatarSuccess] = useState<string | null>(null);
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
-  const [cropUploadMode, setCropUploadMode] = useState<
-    'primary' | 'gallery' | 'public_fallback'
-  >('primary');
+  const [cropUploadMode, setCropUploadMode] = useState<'primary' | 'gallery'>(
+    'primary',
+  );
 
   const [languageStatus, setLanguageStatus] = useState<string | null>(null);
   const [languageError, setLanguageError] = useState<string | null>(null);
@@ -761,18 +761,6 @@ export function SettingsWorkspace({
                     <span>{t.privacy.addGalleryPhoto}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={avatarBusy || !profile}
-                    onClick={() => {
-                      setCropUploadMode('public_fallback');
-                      avatarInputRef.current?.click();
-                    }}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-medium text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)] disabled:opacity-60"
-                  >
-                    <span>{t.privacy.setPublicFallbackBtn}</span>
-                  </button>
-
                   {profile?.avatarUrl ? (
                     <button
                       type="button"
@@ -825,31 +813,6 @@ export function SettingsWorkspace({
                               className="rounded border border-[var(--musey-border)] px-1.5 py-0.5 text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
                             >
                               {t.privacy.makePrimaryBtn}
-                            </button>
-                          )}
-                          {photo.isPublicFallback ? (
-                            <span className="rounded bg-[var(--musey-teal-soft)] px-1.5 py-0.5 font-semibold text-[var(--musey-teal)]">
-                              {t.privacy.fallbackBadge}
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={avatarBusy}
-                              onClick={async () => {
-                                setAvatarBusy(true);
-                                try {
-                                  const res = await setProfilePhotoRoleApi(
-                                    photo.id,
-                                    'public_fallback',
-                                  );
-                                  if (res.ok) onProfileUpdated(res.data);
-                                } finally {
-                                  setAvatarBusy(false);
-                                }
-                              }}
-                              className="rounded border border-[var(--musey-border)] px-1.5 py-0.5 text-[var(--musey-text-secondary)] hover:text-[var(--musey-text-primary)]"
-                            >
-                              {t.privacy.makeFallbackBtn}
                             </button>
                           )}
                           <button

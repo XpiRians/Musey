@@ -95,14 +95,18 @@ export function CreateCommunityModal({
   const handleJoinInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const cleaned = inviteCode.trim().split('/').pop() ?? '';
+    const cleaned = inviteCode.trim().split('/').pop()?.replace(/^@+/, '') ?? '';
     if (!cleaned) return;
     setBusy(true);
     setError(null);
     try {
       const res = await joinCommunityApi({ code: cleaned });
       if (!res.ok) {
-        setError(translateApiError(locale, res.error.code, res.error.message));
+        setError(
+          res.error.code === 'NOT_FOUND'
+            ? t.community.inviteInvalidOrExpired
+            : translateApiError(locale, res.error.code, res.error.message),
+        );
         return;
       }
       resetFields();

@@ -73,15 +73,69 @@ export async function createGroupOrChannel(
   return { ok: true, data: found };
 }
 
+function extractInviteToken(rawQuery: string): string | null {
+  const cleaned = rawQuery.trim().replace(/^@+/, '');
+  const match = /(?:^|\/)(musey_[A-Za-z0-9_-]{4,})/i.exec(cleaned);
+  return match ? match[1] : null;
+}
+
 export async function searchPublicCommunities(
   supabase: SupabaseClient,
   query: string,
   limit = 20,
-): Promise<{ ok: true; data: PublicConversationSearchResult[] }> {
+): Promise<{
+  ok: true;
+  data: PublicConversationSearchResult[];
+  inviteInvalid?: boolean;
+}> {
   const cleaned = query.trim().replace(/^@+/, '');
   if (cleaned.length < 2) {
     return { ok: true, data: [] };
   }
+
+  const inviteToken = extractInviteToken(cleaned);
+  if (inviteToken) {
+    const { data: invData, error: invErr } = await supabase.rpc(
+      'lookup_conversation_by_invite',
+      { invite_code: inviteToken },
+    );
+    if (!invErr && Array.isArray(invData)) {
+      const row = invData[0] as
+        | {
+            id: string;
+            type: 'group' | 'channel';
+            title: string;
+            description: string;
+            username: string | null;
+            avatar_url: string | null;
+            member_count: number;
+            is_member: boolean;
+            invite_valid: boolean;
+          }
+        | undefined;
+      if (!row || !row.invite_valid) {
+        return { ok: true, data: [], inviteInvalid: true };
+      }
+      return {
+        ok: true,
+        data: [
+          {
+            id: row.id,
+            type: row.type,
+            title: row.title,
+            description: row.description ?? '',
+            username: row.username,
+            avatarUrl: row.avatar_url,
+            memberCount: row.member_count ?? 0,
+            isMember: Boolean(row.is_member),
+            inviteCode: inviteToken,
+          },
+        ],
+      };
+    }
+    return { ok: true, data: [], inviteInvalid: true };
+  }
+
   const { data, error } = await supabase.rpc('search_public_conversations', {
     search_query: cleaned,
     max_results: Math.min(Math.max(limit, 1), 30),
@@ -224,8 +278,9 @@ export async function joinByInviteCode(
   | { ok: true; data: ConversationSummary }
   | { ok: false; code: 'FORBIDDEN' | 'NOT_FOUND' | 'INTERNAL_ERROR'; message: string }
 > {
+  const cleanedCode = code.trim().replace(/^@+/, '');
   const { data: convId, error } = await supabase.rpc('join_conversation_by_invite', {
-    invite_code: code,
+    invite_code: cleanedCode,
   });
   if (error || !convId) {
     if (error?.code === '42501') return { ok: false, code: 'FORBIDDEN', message: error.message };

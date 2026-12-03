@@ -222,6 +222,9 @@ export function ConversationSidebar({
   const [directoryChatError, setDirectoryChatError] = useState<string | null>(
     null,
   );
+  const [inviteSearchError, setInviteSearchError] = useState<string | null>(
+    null,
+  );
 
   const currentTabKey = archiveViewOpen
     ? 'archive'
@@ -278,8 +281,13 @@ export function ConversationSidebar({
     if (joiningCommunityId) return;
     setJoiningCommunityId(community.id);
     setDirectoryChatError(null);
+    setInviteSearchError(null);
     try {
-      const res = await joinCommunityApi({ conversationId: community.id });
+      const res = await joinCommunityApi(
+        community.inviteCode
+          ? { code: community.inviteCode }
+          : { conversationId: community.id },
+      );
       if (res.ok) {
         setCommunityMatches((prev) =>
           prev.map((item) =>
@@ -288,7 +296,11 @@ export function ConversationSidebar({
         );
         onCommunityJoined?.(res.data);
       } else {
-        setDirectoryChatError(res.error.message);
+        const msg =
+          res.error.code === 'NOT_FOUND' && community.inviteCode
+            ? t.community.inviteInvalidOrExpired
+            : res.error.message;
+        setDirectoryChatError(msg);
       }
     } finally {
       setJoiningCommunityId(null);
@@ -307,6 +319,7 @@ export function ConversationSidebar({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearchingDirectory(true);
+      setInviteSearchError(null);
       try {
         const [usersRes, communitiesRes] = await Promise.all([
           searchUsersApi(cleanedHandle, 8, controller.signal),
@@ -319,6 +332,9 @@ export function ConversationSidebar({
         }
         if (communitiesRes.ok) {
           setCommunityMatches(communitiesRes.data);
+          if (communitiesRes.meta?.inviteInvalid) {
+            setInviteSearchError(t.community.inviteInvalidOrExpired);
+          }
         } else {
           setCommunityMatches([]);
         }
@@ -335,7 +351,7 @@ export function ConversationSidebar({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [cleanedHandle]);
+  }, [cleanedHandle, t.community.inviteInvalidOrExpired]);
 
   const filters: Array<{ id: ConversationFilter; label: string }> = [
     { id: 'all', label: t.sidebar.filters.all },
@@ -709,6 +725,7 @@ export function ConversationSidebar({
               if (next.trim().replace(/^@+/, '').length < 2) {
                 setDirectoryMatches([]);
                 setCommunityMatches([]);
+                setInviteSearchError(null);
               }
             }}
             placeholder={t.sidebar.searchPlaceholder}
@@ -723,6 +740,7 @@ export function ConversationSidebar({
                 onSearchChange('');
                 setDirectoryMatches([]);
                 setCommunityMatches([]);
+                setInviteSearchError(null);
               }}
               aria-label={t.common.clearSearch}
               className="absolute right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--tg-text-muted)] hover:bg-[var(--tg-bg-hover)] hover:text-[var(--tg-text-primary)]"
@@ -1340,6 +1358,15 @@ export function ConversationSidebar({
                 })}
               </ul>
             )}
+
+            {inviteSearchError ? (
+              <p
+                role="alert"
+                className="mt-2 rounded-xl border border-[var(--tg-danger)] bg-[var(--tg-danger-soft)] px-2.5 py-2 text-xs font-medium text-[var(--tg-danger)]"
+              >
+                {inviteSearchError}
+              </p>
+            ) : null}
 
             {communityMatches.length > 0 ? (
               <div className="mt-4 border-t border-[var(--tg-border)] pt-3">

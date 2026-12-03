@@ -24,6 +24,7 @@ export interface ApiPaginationMeta {
   cursor?: string | null;
   hasMore?: boolean;
   total?: number;
+  inviteInvalid?: boolean;
 }
 
 export interface ApiSuccess<T> {

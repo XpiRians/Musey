@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from 'react';
 import {
   AlertCircle,
   Loader2,
+  Megaphone,
   MessageSquare,
   Search,
   User,
@@ -12,8 +13,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { ContactItem, PublicUserSummary } from '@/contracts';
-import { searchUsersApi } from '@/client/api-client';
+import type {
+  ContactItem,
+  ConversationSummary,
+  PublicConversationSearchResult,
+  PublicUserSummary,
+} from '@/contracts';
+import {
+  joinCommunityApi,
+  searchPublicCommunitiesApi,
+  searchUsersApi,
+} from '@/client/api-client';
 import { formatText, translateApiError } from '@/i18n';
 import { useI18n } from '@/i18n/I18nProvider';
 import { UserAvatar } from '@/components/common/UserAvatar';
@@ -28,6 +38,8 @@ interface ContactsWorkspaceProps {
   onRemoveContact: (userId: string) => Promise<UiActionResult>;
   onOpenChat: (userId: string) => Promise<UiActionResult>;
   onOpenProfile: (userId: string) => void;
+  onCommunityJoined?: (conversation: ConversationSummary) => void;
+  onSelectConversation?: (conversationId: string) => void;
 }
 
 export function ContactsWorkspace({
@@ -39,6 +51,8 @@ export function ContactsWorkspace({
   onRemoveContact,
   onOpenChat,
   onOpenProfile,
+  onCommunityJoined,
+  onSelectConversation,
 }: ContactsWorkspaceProps) {
   const { locale, t } = useI18n();
   const searchInputId = useId();
@@ -46,6 +60,15 @@ export function ContactsWorkspace({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<PublicUserSummary[]>([]);
+  const [communityResults, setCommunityResults] = useState<
+    PublicConversationSearchResult[]
+  >([]);
+  const [inviteInvalidError, setInviteInvalidError] = useState<string | null>(
+    null,
+  );
+  const [joiningCommunityId, setJoiningCommunityId] = useState<string | null>(
+    null,
+  );
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
@@ -62,16 +85,28 @@ export function ContactsWorkspace({
     const timer = window.setTimeout(async () => {
       setSearching(true);
       setSearchError(null);
+      setInviteInvalidError(null);
       try {
-        const res = await searchUsersApi(cleanedQuery, 15, controller.signal);
-        if (!res.ok) {
+        const [usersRes, communitiesRes] = await Promise.all([
+          searchUsersApi(cleanedQuery, 15, controller.signal),
+          searchPublicCommunitiesApi(cleanedQuery, controller.signal),
+        ]);
+        if (!usersRes.ok) {
           setSearchError(
-            translateApiError(locale, res.error.code, res.error.message),
+            translateApiError(locale, usersRes.error.code, usersRes.error.message),
           );
           setResults([]);
-          return;
+        } else {
+          setResults(usersRes.data);
         }
-        setResults(res.data);
+        if (communitiesRes.ok) {
+          setCommunityResults(communitiesRes.data);
+          if (communitiesRes.meta?.inviteInvalid) {
+            setInviteInvalidError(t.community.inviteInvalidOrExpired);
+          }
+        } else {
+          setCommunityResults([]);
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setSearchError(t.apiErrors.fallback);
@@ -84,7 +119,42 @@ export function ContactsWorkspace({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [cleanedQuery, locale, t.apiErrors.fallback]);
+  }, [cleanedQuery, locale, t.apiErrors.fallback, t.community.inviteInvalidOrExpired]);
+
+  const handleJoinCommunity = async (
+    community: PublicConversationSearchResult,
+  ) => {
+    if (community.isMember) {
+      onSelectConversation?.(community.id);
+      return;
+    }
+    if (joiningCommunityId) return;
+    setJoiningCommunityId(community.id);
+    setActionError(null);
+    try {
+      const res = await joinCommunityApi(
+        community.inviteCode
+          ? { code: community.inviteCode }
+          : { conversationId: community.id },
+      );
+      if (!res.ok) {
+        setActionError(
+          res.error.code === 'NOT_FOUND' && community.inviteCode
+            ? t.community.inviteInvalidOrExpired
+            : translateApiError(locale, res.error.code, res.error.message),
+        );
+        return;
+      }
+      setCommunityResults((prev) =>
+        prev.map((item) =>
+          item.id === community.id ? { ...item, isMember: true } : item,
+        ),
+      );
+      onCommunityJoined?.(res.data);
+    } finally {
+      setJoiningCommunityId(null);
+    }
+  };
 
   const handleAdd = async (userId: string) => {
     setBusyUserId(userId);
@@ -163,6 +233,8 @@ export function ContactsWorkspace({
               setQuery(next);
               if (next.trim().replace(/^@+/, '').length < 2) {
                 setResults([]);
+                setCommunityResults([]);
+                setInviteInvalidError(null);
                 setSearchError(null);
               }
             }}
@@ -179,6 +251,8 @@ export function ContactsWorkspace({
               onClick={() => {
                 setQuery('');
                 setResults([]);
+                setCommunityResults([]);
+                setInviteInvalidError(null);
                 setSearchError(null);
               }}
               aria-label={t.common.clearSearch}
@@ -242,14 +316,84 @@ export function ContactsWorkspace({
                 />
                 <span>{searchError}</span>
               </div>
-            ) : !searching && results.length === 0 ? (
+            ) : !searching &&
+              results.length === 0 &&
+              communityResults.length === 0 &&
+              !inviteInvalidError ? (
               <p className="rounded-xl border border-dashed border-[var(--musey-border)] px-3 py-4 text-center text-xs text-[var(--musey-text-muted)]">
                 {formatText(t.sidebar.noDirectoryMatches, {
                   query: cleanedQuery,
                 })}
               </p>
             ) : (
-              <ul className="space-y-2">
+              <div className="space-y-3">
+                {inviteInvalidError ? (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-[var(--musey-danger)] bg-[var(--musey-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--musey-danger)]"
+                  >
+                    {inviteInvalidError}
+                  </p>
+                ) : null}
+
+                {communityResults.length > 0 ? (
+                  <ul className="space-y-2">
+                    {communityResults.map((community) => {
+                      const joining = joiningCommunityId === community.id;
+                      return (
+                        <li
+                          key={community.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] p-3"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <UserAvatar
+                              name={community.title}
+                              avatarUrl={community.avatarUrl}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <p className="flex items-center gap-1.5 truncate text-sm font-semibold text-[var(--musey-text-primary)]">
+                                {community.type === 'channel' ? (
+                                  <Megaphone className="h-3.5 w-3.5 shrink-0 text-[var(--musey-accent)]" />
+                                ) : (
+                                  <Users className="h-3.5 w-3.5 shrink-0 text-[var(--musey-accent)]" />
+                                )}
+                                <span className="truncate">{community.title}</span>
+                              </p>
+                              <p className="truncate font-mono text-xs text-[var(--musey-text-muted)]">
+                                {community.username ? `@${community.username} · ` : ''}
+                                {formatText(t.sidebar.membersCount, {
+                                  count: community.memberCount,
+                                })}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(joiningCommunityId)}
+                            onClick={() => void handleJoinCommunity(community)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--musey-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--musey-accent-hover)] disabled:opacity-60"
+                          >
+                            {joining ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            <span>
+                              {community.isMember
+                                ? t.sidebar.openCommunityBtn
+                                : t.sidebar.joinCommunityBtn}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+
+                {results.length > 0 ? (
+                  <ul className="space-y-2">
                 {results.map((person) => {
                   const isSaved = contactIds.has(person.id);
                   const busy = busyUserId === person.id;
@@ -325,6 +469,8 @@ export function ContactsWorkspace({
                   );
                 })}
               </ul>
+                ) : null}
+              </div>
             )}
           </div>
         ) : null}

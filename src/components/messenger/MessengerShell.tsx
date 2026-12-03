@@ -39,7 +39,6 @@ import {
   type ConversationSummary,
   type ConversationType,
   type MessageItem,
-  type NotificationItem,
   type NotificationPreferencesDto,
   type PublicUserSummary,
   type StageProgressItem,
@@ -64,11 +63,9 @@ import {
   listChatFoldersApi,
   listContactsApi,
   listConversationsApi,
-  listNotificationsApi,
   logoutAccount,
   markConversationDeliveredApi,
   markConversationReadApi,
-  markNotificationsReadApi,
   openDirectConversationApi,
   removeContactApi,
   reorderChatFoldersApi,
@@ -177,31 +174,116 @@ function sortByRecent(items: ConversationSummary[]): ConversationSummary[] {
   });
 }
 
-function playNotificationTone() {
+let sharedNotificationAudioCtx: AudioContext | null = null;
+
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedNotificationAudioCtx || sharedNotificationAudioCtx.state === 'closed') {
+    sharedNotificationAudioCtx = new Ctx();
+  }
+  return sharedNotificationAudioCtx;
+}
+
+function unlockNotificationAudio() {
+  try {
+    const ctx = getSharedAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // Ignore restricted audio unlock.
+  }
+}
+
+function playNotificationTone(isCall = false) {
   if (typeof window === 'undefined') return;
   try {
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    if (ctx.state !== 'running') return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.05, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+    const now = ctx.currentTime;
+    osc.frequency.setValueAtTime(isCall ? 740 : 660, now);
+    osc.frequency.setValueAtTime(isCall ? 988 : 880, now + 0.09);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (isCall ? 0.34 : 0.22));
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.24);
-    osc.onended = () => {
-      void ctx.close().catch(() => {});
-    };
+    osc.start(now);
+    osc.stop(now + (isCall ? 0.36 : 0.24));
   } catch {
     // Ignore autoplay/audio restriction.
+  }
+}
+
+async function showSystemNotification(opts: {
+  title: string;
+  body: string;
+  tag: string;
+  conversationId?: string | null;
+  onOpenConversation?: (convId: string) => void;
+}) {
+  if (
+    typeof window === 'undefined' ||
+    typeof Notification === 'undefined' ||
+    Notification.permission !== 'granted'
+  ) {
+    return;
+  }
+
+  const targetUrl = opts.conversationId
+    ? `/?conv=${encodeURIComponent(opts.conversationId)}`
+    : '/';
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 250)),
+      ]);
+      if (reg && 'showNotification' in reg) {
+        await reg.showNotification(opts.title, {
+          body: opts.body,
+          tag: opts.tag,
+          icon: '/icons/icon-192.png',
+          badge: '/icons/icon-192.png',
+          data: {
+            conversationId: opts.conversationId ?? null,
+            url: targetUrl,
+          },
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fallback to Notification constructor below.
+  }
+
+  try {
+    const notif = new Notification(opts.title, {
+      body: opts.body,
+      tag: opts.tag,
+      icon: '/icons/icon-192.png',
+    });
+    notif.onclick = () => {
+      window.focus();
+      if (opts.conversationId && opts.onOpenConversation) {
+        opts.onOpenConversation(opts.conversationId);
+      }
+      notif.close();
+    };
+  } catch {
+    // Ignore restricted Notification environments.
   }
 }
 
@@ -343,12 +425,13 @@ export function MessengerShell({
   );
   const [syncVersion, setSyncVersion] = useState(0);
   const [profileSyncVersion, setProfileSyncVersion] = useState(0);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationPrefs, setNotificationPrefs] =
     useState<NotificationPreferencesDto>({
       soundEnabled: true,
       browserNotificationsEnabled: false,
       pushEnabled: false,
+      previewEnabled: true,
+      callsEnabled: true,
     });
   const [blockedUsers, setBlockedUsers] = useState<UserBlockItem[]>([]);
   const [appearance, setAppearance] = useState<AppearanceSettingsDto>(() =>
@@ -414,6 +497,9 @@ export function MessengerShell({
     notificationPrefs,
   );
   const peerUserIdsRef = useRef<Set<string>>(new Set());
+  const convTitlesRef = useRef<Map<string, string>>(new Map());
+  const selectConversationRef = useRef<(convId: string) => void>(() => undefined);
+  const tNotificationsRef = useRef(t.notifications);
   const onlineVisibilityRef = useRef(profile?.onlineVisibility ?? 'everyone');
   const messageListenersRef = useRef<
     Set<(event: RealtimeMessageEvent) => void>
@@ -436,9 +522,17 @@ export function MessengerShell({
       conversations.filter((c) => c.isArchived).map((c) => c.id),
     );
     const peerIds = new Set<string>();
+    const titleMap = new Map<string, string>();
     for (const conv of conversations) {
       if (conv.peer?.id) peerIds.add(conv.peer.id);
+      const title =
+        conv.peer?.displayName ||
+        (conv.title === 'Direct Conversation'
+          ? t.chat.directFallbackTitle
+          : conv.title);
+      titleMap.set(conv.id, title);
     }
+    convTitlesRef.current = titleMap;
     for (const contact of contacts) {
       peerIds.add(contact.contactUserId);
     }
@@ -446,7 +540,7 @@ export function MessengerShell({
       peerIds.add(profileModalUserId);
     }
     peerUserIdsRef.current = peerIds;
-  }, [contacts, conversations, profileModalUserId]);
+  }, [contacts, conversations, profileModalUserId, t.chat.directFallbackTitle]);
 
   useEffect(() => {
     blockedIdsRef.current = new Set(blockedUsers.map((b) => b.blockedUserId));
@@ -455,6 +549,26 @@ export function MessengerShell({
   useEffect(() => {
     notificationPrefsRef.current = notificationPrefs;
   }, [notificationPrefs]);
+
+  useEffect(() => {
+    tNotificationsRef.current = t.notifications;
+  }, [t.notifications]);
+
+  useEffect(() => {
+    const handleUnlock = () => unlockNotificationAudio();
+    window.addEventListener('pointerdown', handleUnlock, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('keydown', handleUnlock, {
+      passive: true,
+      capture: true,
+    });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock, true);
+      window.removeEventListener('keydown', handleUnlock, true);
+    };
+  }, []);
 
   useEffect(() => {
     onlineVisibilityRef.current = profile?.onlineVisibility ?? 'everyone';
@@ -493,11 +607,10 @@ export function MessengerShell({
     let cancelled = false;
     void (async () => {
       try {
-        const [healthRes, roadmapRes, notifRes, prefsRes, blocksRes, appRes, foldersRes] =
+        const [healthRes, roadmapRes, prefsRes, blocksRes, appRes, foldersRes] =
           await Promise.all([
             fetchHealthStatus(),
             fetchStageRoadmap(),
-            listNotificationsApi(),
             fetchNotificationPreferencesApi(),
             listBlockedUsersApi(),
             fetchAppearanceSettingsApi(),
@@ -505,7 +618,6 @@ export function MessengerShell({
           ]);
         if (!cancelled && healthRes.ok) setHealth(healthRes.data);
         if (!cancelled && roadmapRes.ok) setStages(roadmapRes.data.stages);
-        if (!cancelled && notifRes.ok) setNotifications(notifRes.data);
         if (!cancelled && prefsRes.ok) setNotificationPrefs(prefsRes.data);
         if (!cancelled && blocksRes.ok) setBlockedUsers(blocksRes.data);
         if (!cancelled && appRes.ok) setAppearance(appRes.data);
@@ -563,17 +675,6 @@ export function MessengerShell({
       setContactsLoading(false);
     }
   }, [locale, t.apiErrors.fallback]);
-
-  const refreshNotifications = useCallback(async () => {
-    try {
-      const res = await listNotificationsApi();
-      if (res.ok) {
-        setNotifications(res.data);
-      }
-    } catch {
-      // Ignore transient refresh failure.
-    }
-  }, []);
 
   const refreshBlocks = useCallback(async () => {
     try {
@@ -792,7 +893,8 @@ export function MessengerShell({
               activeViewRef.current.selectedConversationId ===
                 normalizedRow.conversation_id &&
               typeof document !== 'undefined' &&
-              document.visibilityState === 'visible';
+              document.visibilityState === 'visible' &&
+              (typeof document.hasFocus !== 'function' || document.hasFocus());
 
             const shouldIncrementUnread =
               normalizedRow.sender_id !== initialUser.id && !isViewingThread;
@@ -817,28 +919,30 @@ export function MessengerShell({
 
             if (shouldNotify) {
               if (notificationPrefsRef.current.soundEnabled) {
-                playNotificationTone();
+                playNotificationTone(false);
               }
-              if (
-                notificationPrefsRef.current.browserNotificationsEnabled &&
-                typeof document !== 'undefined' &&
-                document.visibilityState !== 'visible' &&
-                typeof Notification !== 'undefined' &&
-                Notification.permission === 'granted'
-              ) {
-                try {
-                  new Notification('Musey', {
-                    body:
-                      bodyText && bodyText.trim().length > 0
-                        ? bodyText.trim().slice(0, 120)
-                        : kind === 'voice'
-                          ? 'Voice message'
-                          : 'Media attachment',
-                    tag: `musey-conv-${normalizedRow.conversation_id}`,
-                  });
-                } catch {
-                  // Ignore notification errors in restricted contexts.
-                }
+              if (notificationPrefsRef.current.browserNotificationsEnabled) {
+                const senderTitle =
+                  convTitlesRef.current.get(normalizedRow.conversation_id) ||
+                  'MUSEY';
+                const previewVisible =
+                  notificationPrefsRef.current.previewEnabled !== false;
+                const alertBody = previewVisible
+                  ? bodyText && bodyText.trim().length > 0
+                    ? bodyText.trim().slice(0, 120)
+                    : kind === 'voice'
+                      ? 'Voice message'
+                      : 'Media attachment'
+                  : tNotificationsRef.current.newMessageHiddenPreview;
+
+                void showSystemNotification({
+                  title: senderTitle,
+                  body: alertBody,
+                  tag: `musey-conv-${normalizedRow.conversation_id}`,
+                  conversationId: normalizedRow.conversation_id,
+                  onOpenConversation: (id) =>
+                    selectConversationRef.current(id),
+                });
               }
             }
 
@@ -1044,17 +1148,6 @@ export function MessengerShell({
           {
             event: '*',
             schema: 'public',
-            table: 'notifications',
-          },
-          () => {
-            void refreshNotifications();
-          },
-        )
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
             table: 'user_blocks',
           },
           () => {
@@ -1206,6 +1299,31 @@ export function MessengerShell({
                   if (found && found.status === 'ringing') {
                     console.info(`[call] presenting incoming callId=${found.id}`);
                     setActiveCall(found);
+                    if (
+                      notificationPrefsRef.current.callsEnabled !== false &&
+                      !blockedIdsRef.current.has(found.callerId)
+                    ) {
+                      if (notificationPrefsRef.current.soundEnabled) {
+                        playNotificationTone(true);
+                      }
+                      if (notificationPrefsRef.current.browserNotificationsEnabled) {
+                        const callerName =
+                          found.callerProfile?.displayName ||
+                          found.callerProfile?.username ||
+                          'MUSEY';
+                        void showSystemNotification({
+                          title: callerName,
+                          body: formatText(
+                            tNotificationsRef.current.incomingCallAlert,
+                            { name: callerName },
+                          ),
+                          tag: `musey-call-${found.id}`,
+                          conversationId: found.conversationId,
+                          onOpenConversation: (id) =>
+                            selectConversationRef.current(id),
+                        });
+                      }
+                    }
                   }
                 }
               });
@@ -1340,7 +1458,6 @@ export function MessengerShell({
     refreshBlocks,
     refreshContacts,
     refreshConversations,
-    refreshNotifications,
     refreshProfile,
   ]);
 
@@ -1520,11 +1637,9 @@ export function MessengerShell({
       }
       if (section === 'contacts') {
         void refreshContacts();
-      } else if (section === 'notifications') {
-        void refreshNotifications();
       }
     },
-    [refreshContacts, refreshNotifications],
+    [refreshContacts],
   );
 
   const hasTopModalOverlay = Boolean(
@@ -1653,6 +1768,36 @@ export function MessengerShell({
           : c,
       ),
     );
+  }, []);
+
+  useEffect(() => {
+    selectConversationRef.current = handleSelectConversation;
+  }, [handleSelectConversation]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const convParam = params.get('conv');
+    if (convParam && conversationIdsRef.current.has(convParam)) {
+      window.setTimeout(() => selectConversationRef.current(convParam), 0);
+    }
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as {
+        type?: string;
+        conversationId?: string | null;
+      } | null;
+      if (
+        payload?.type === 'MUSEY_OPEN_CONVERSATION' &&
+        payload.conversationId
+      ) {
+        selectConversationRef.current(payload.conversationId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
   }, []);
 
   const handleConversationRead = useCallback(
@@ -2103,16 +2248,6 @@ export function MessengerShell({
     [],
   );
 
-  const handleMarkNotificationsRead = useCallback(async () => {
-    const res = await markNotificationsReadApi();
-    if (res.ok) {
-      const readAt = new Date().toISOString();
-      setNotifications((prev) =>
-        prev.map((n) => (n.isRead ? n : { ...n, isRead: true, readAt })),
-      );
-    }
-  }, []);
-
   const handleUpdateNotificationPrefs = useCallback(
     async (patch: Partial<NotificationPreferencesDto>) => {
       setNotificationPrefs((prev) => ({ ...prev, ...patch }));
@@ -2139,10 +2274,6 @@ export function MessengerShell({
 
   const totalUnread = conversations.reduce(
     (sum, item) => sum + (item.unreadCount || 0),
-    0,
-  );
-  const unreadNotificationsCount = notifications.reduce(
-    (sum, item) => sum + (item.isRead ? 0 : 1),
     0,
   );
   const blockedUserIdSet = new Set(blockedUsers.map((b) => b.blockedUserId));
@@ -2185,7 +2316,7 @@ export function MessengerShell({
         username={profile?.username}
         avatarUrl={profile?.avatarUrl}
         totalUnread={totalUnread}
-        unreadNotifications={unreadNotificationsCount}
+        unreadNotifications={0}
       />
 
       <div
@@ -2243,7 +2374,7 @@ export function MessengerShell({
           onOpenSection={setActiveSection}
           onOpenWorkspaceMobile={() => setMobilePane('workspace')}
           onOpenProfile={setProfileModalUserId}
-          unreadNotifications={unreadNotificationsCount}
+          unreadNotifications={0}
           searchInputRef={searchInputRef}
           globalPlayback={globalPlayback}
           onJumpToPlayback={() => {
@@ -2659,6 +2790,18 @@ export function MessengerShell({
                 onRemoveContact={handleRemoveContact}
                 onOpenChat={handleStartDirectChat}
                 onOpenProfile={setProfileModalUserId}
+                onSelectConversation={handleSelectConversation}
+                onCommunityJoined={(conv) => {
+                  setConversations((prev) =>
+                    sortByRecent([
+                      conv,
+                      ...prev.filter((item) => item.id !== conv.id),
+                    ]),
+                  );
+                  setActiveSection('chats');
+                  setSelectedConversationId(conv.id);
+                  setMobilePane('workspace');
+                }}
               />
             </div>
           ) : null}
@@ -2666,10 +2809,7 @@ export function MessengerShell({
           {activeSection === 'notifications' ? (
             <div className="musey-scroll flex-1">
               <NotificationsWorkspace
-                notifications={notifications}
                 preferences={notificationPrefs}
-                onMarkAllRead={handleMarkNotificationsRead}
-                onOpenConversation={handleSelectConversation}
                 onUpdatePreferences={handleUpdateNotificationPrefs}
                 onSavePushSubscription={handleSavePushSubscription}
               />

@@ -39,3 +39,6 @@ next-env.d.ts
 # IDE / OS
 .DS_Store
 Thumbs.db
+
+desktop/dist/
+desktop/node_modules/

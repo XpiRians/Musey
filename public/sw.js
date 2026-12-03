@@ -93,18 +93,30 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const data = event.notification.data || {};
+  const conversationId = data.conversationId || null;
+  const targetUrl =
+    data.url || (conversationId ? `/?conv=${encodeURIComponent(conversationId)}` : '/');
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ('focus' in client) {
-          return client.focus();
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (clients) => {
+        for (const client of clients) {
+          if ('focus' in client) {
+            await client.focus();
+            if (conversationId) {
+              client.postMessage({
+                type: 'MUSEY_OPEN_CONVERSATION',
+                conversationId,
+              });
+            }
+            return client;
+          }
         }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
-      return undefined;
-    }),
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      }),
   );
 });

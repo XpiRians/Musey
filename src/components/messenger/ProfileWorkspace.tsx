@@ -33,6 +33,7 @@ import {
   PROFILE_BANNER_COLORS,
   PROFILE_NAME_COLORS,
 } from '@/client/appearance';
+import { optimizePhotoBeforeUpload } from '@/client/media-optimizer';
 import {
   checkUsernameAvailabilityApi,
   deleteProfileCoverApi,
@@ -152,7 +153,7 @@ export function ProfileWorkspace({
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
   const [cropMode, setCropMode] = useState<
-    'primary' | 'gallery' | 'public_fallback' | 'cover'
+    'primary' | 'gallery' | 'cover'
   >('primary');
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
@@ -313,12 +314,17 @@ export function ProfileWorkspace({
     setAvatarBusy(true);
     setAvatarError(null);
     try {
+      const optimized = await optimizePhotoBeforeUpload(croppedFile, {
+        maxDimension: cropMode === 'cover' ? 1440 : 768,
+        quality: cropMode === 'cover' ? 0.85 : 0.88,
+      });
+      const uploadFile = optimized.file;
       const res =
         cropMode === 'cover'
-          ? await uploadProfileCoverApi(croppedFile)
+          ? await uploadProfileCoverApi(uploadFile)
           : cropMode === 'primary'
-            ? await uploadAvatarApi(croppedFile)
-            : await uploadProfileGalleryPhotoApi(croppedFile, cropMode);
+            ? await uploadAvatarApi(uploadFile)
+            : await uploadProfileGalleryPhotoApi(uploadFile, cropMode);
       if (!res.ok) {
         setAvatarError(
           translateApiError(locale, res.error.code, res.error.message),
@@ -636,17 +642,6 @@ export function ProfileWorkspace({
                 <p className="text-[11px] font-semibold tracking-wide text-[var(--musey-text-muted)] uppercase">
                   {t.privacy.photosTitle} ({photos.length})
                 </p>
-                <button
-                  type="button"
-                  disabled={avatarBusy}
-                  onClick={() => {
-                    setCropMode('public_fallback');
-                    fileInputRef.current?.click();
-                  }}
-                  className="text-[11px] font-semibold text-[var(--musey-accent)] hover:underline"
-                >
-                  {t.privacy.setPublicFallbackBtn}
-                </button>
               </div>
 
               <div className="flex gap-3 overflow-x-auto pb-1.5">
@@ -672,10 +667,6 @@ export function ProfileWorkspace({
                       {photo.isPrimary ? (
                         <span className="pointer-events-none absolute bottom-1 left-1 rounded-md bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
                           {t.privacy.primaryBadge}
-                        </span>
-                      ) : photo.isPublicFallback ? (
-                        <span className="pointer-events-none absolute bottom-1 left-1 rounded-md bg-teal-600/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                          {t.privacy.fallbackBadge}
                         </span>
                       ) : null}
 
@@ -1026,20 +1017,47 @@ export function ProfileWorkspace({
                 );
               })}
             </div>
-            <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--musey-text-secondary)]">
-              <span>{t.profile.customColorLabel}:</span>
-              <input
-                type="color"
-                value={customBannerHex}
-                onChange={(e) =>
-                  setTheme((prev) => ({ ...prev, bannerColor: e.target.value }))
-                }
-                className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
-              />
-              <span className="font-mono text-[11px]">
-                {HEX_COLOR_RE.test(theme.bannerColor) ? theme.bannerColor : ''}
-              </span>
-            </label>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--musey-border)] bg-[var(--musey-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--musey-text-secondary)]">
+                <span>{t.profile.customColorLabel}:</span>
+                <input
+                  type="color"
+                  value={customBannerHex}
+                  onChange={(e) =>
+                    setTheme((prev) => ({ ...prev, bannerColor: e.target.value }))
+                  }
+                  className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
+                />
+                <span className="font-mono text-[11px]">
+                  {HEX_COLOR_RE.test(theme.bannerColor) ? theme.bannerColor : ''}
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => {
+                  setCropMode('cover');
+                  fileInputRef.current?.click();
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-border-strong)] bg-[var(--musey-bg-elevated)] px-3 text-xs font-semibold text-[var(--musey-text-primary)] hover:bg-[var(--musey-bg-hover)] disabled:opacity-60"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-[var(--musey-accent)]" aria-hidden="true" />
+                <span>{t.profile.uploadCoverBtn}</span>
+              </button>
+
+              {theme.coverUrl ? (
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  onClick={() => void handleRemoveCover()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--musey-danger)]/40 bg-[var(--musey-danger-soft)] px-3 text-xs font-semibold text-[var(--musey-danger)] hover:opacity-90 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.profile.removeCoverBtn}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {/* Pattern */}
@@ -1220,10 +1238,6 @@ export function ProfileWorkspace({
         onClose={() => setLightboxIdx(null)}
         onMakePrimary={async (photoId) => {
           const res = await setProfilePhotoRoleApi(photoId, 'primary');
-          if (res.ok) onProfileUpdated(res.data);
-        }}
-        onMakeFallback={async (photoId) => {
-          const res = await setProfilePhotoRoleApi(photoId, 'public_fallback');
           if (res.ok) onProfileUpdated(res.data);
         }}
         onDeletePhoto={async (photoId) => {

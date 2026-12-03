@@ -299,6 +299,7 @@ export interface PublicConversationSearchResult {
   avatarUrl: string | null;
   memberCount: number;
   isMember: boolean;
+  inviteCode?: string;
 }
 
 export interface SendMessageRequestDto {
@@ -339,6 +340,8 @@ export interface NotificationPreferencesDto {
   soundEnabled: boolean;
   browserNotificationsEnabled: boolean;
   pushEnabled: boolean;
+  previewEnabled?: boolean;
+  callsEnabled?: boolean;
 }
 
 export interface UserBlockItem {

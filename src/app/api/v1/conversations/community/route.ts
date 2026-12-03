@@ -21,7 +21,10 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const q = searchParams.get('q') ?? '';
   const res = await searchPublicCommunities(auth.supabase, q, 20);
-  return apiOk(res.data);
+  return apiOk(
+    res.data,
+    res.inviteInvalid ? { inviteInvalid: true } : undefined,
+  );
 }
 
 export async function POST(request: Request) {

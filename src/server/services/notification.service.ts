@@ -20,6 +20,8 @@ const DEFAULT_PREFS: NotificationPreferencesDto = {
   soundEnabled: true,
   browserNotificationsEnabled: false,
   pushEnabled: false,
+  previewEnabled: true,
+  callsEnabled: true,
 };
 
 export async function listNotifications(
@@ -95,9 +97,35 @@ export async function getNotificationPreferences(
 ): Promise<{ ok: true; data: NotificationPreferencesDto }> {
   const { data, error } = await supabase
     .from('user_preferences')
-    .select('sound_enabled, browser_notifications_enabled, push_enabled')
+    .select(
+      'sound_enabled, browser_notifications_enabled, push_enabled, notification_preview_enabled, call_notifications_enabled',
+    )
     .eq('user_id', userId)
     .maybeSingle();
+
+  if (error?.code === '42703') {
+    const legacy = await supabase
+      .from('user_preferences')
+      .select('sound_enabled, browser_notifications_enabled, push_enabled')
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (legacy.error || !legacy.data) return { ok: true, data: DEFAULT_PREFS };
+    const row = legacy.data as {
+      sound_enabled: boolean;
+      browser_notifications_enabled: boolean;
+      push_enabled: boolean;
+    };
+    return {
+      ok: true,
+      data: {
+        soundEnabled: row.sound_enabled,
+        browserNotificationsEnabled: row.browser_notifications_enabled,
+        pushEnabled: row.push_enabled,
+        previewEnabled: true,
+        callsEnabled: true,
+      },
+    };
+  }
 
   if (error || !data) {
     return { ok: true, data: DEFAULT_PREFS };
@@ -107,6 +135,8 @@ export async function getNotificationPreferences(
     sound_enabled: boolean;
     browser_notifications_enabled: boolean;
     push_enabled: boolean;
+    notification_preview_enabled?: boolean;
+    call_notifications_enabled?: boolean;
   };
 
   return {
@@ -115,6 +145,8 @@ export async function getNotificationPreferences(
       soundEnabled: row.sound_enabled,
       browserNotificationsEnabled: row.browser_notifications_enabled,
       pushEnabled: row.push_enabled,
+      previewEnabled: row.notification_preview_enabled ?? true,
+      callsEnabled: row.call_notifications_enabled ?? true,
     },
   };
 }
@@ -133,12 +165,51 @@ export async function updateNotificationPreferences(
     payload.browser_notifications_enabled = patch.browserNotificationsEnabled;
   }
   if (patch.pushEnabled !== undefined) payload.push_enabled = patch.pushEnabled;
+  if (patch.previewEnabled !== undefined) {
+    payload.notification_preview_enabled = patch.previewEnabled;
+  }
+  if (patch.callsEnabled !== undefined) {
+    payload.call_notifications_enabled = patch.callsEnabled;
+  }
 
   const { data, error } = await supabase
     .from('user_preferences')
     .upsert(payload, { onConflict: 'user_id' })
-    .select('sound_enabled, browser_notifications_enabled, push_enabled')
+    .select(
+      'sound_enabled, browser_notifications_enabled, push_enabled, notification_preview_enabled, call_notifications_enabled',
+    )
     .single();
+
+  if (error?.code === '42703') {
+    const legacyPayload: Record<string, unknown> = { user_id: userId };
+    if (patch.soundEnabled !== undefined) legacyPayload.sound_enabled = patch.soundEnabled;
+    if (patch.browserNotificationsEnabled !== undefined) {
+      legacyPayload.browser_notifications_enabled = patch.browserNotificationsEnabled;
+    }
+    if (patch.pushEnabled !== undefined) legacyPayload.push_enabled = patch.pushEnabled;
+    const legacy = await supabase
+      .from('user_preferences')
+      .upsert(legacyPayload, { onConflict: 'user_id' })
+      .select('sound_enabled, browser_notifications_enabled, push_enabled')
+      .single();
+    if (!legacy.error && legacy.data) {
+      const row = legacy.data as {
+        sound_enabled: boolean;
+        browser_notifications_enabled: boolean;
+        push_enabled: boolean;
+      };
+      return {
+        ok: true,
+        data: {
+          soundEnabled: row.sound_enabled,
+          browserNotificationsEnabled: row.browser_notifications_enabled,
+          pushEnabled: row.push_enabled,
+          previewEnabled: patch.previewEnabled ?? true,
+          callsEnabled: patch.callsEnabled ?? true,
+        },
+      };
+    }
+  }
 
   if (error) {
     if (error.code === '42P01') {
@@ -159,6 +230,8 @@ export async function updateNotificationPreferences(
     sound_enabled: boolean;
     browser_notifications_enabled: boolean;
     push_enabled: boolean;
+    notification_preview_enabled?: boolean;
+    call_notifications_enabled?: boolean;
   };
 
   return {
@@ -167,6 +240,8 @@ export async function updateNotificationPreferences(
       soundEnabled: row.sound_enabled,
       browserNotificationsEnabled: row.browser_notifications_enabled,
       pushEnabled: row.push_enabled,
+      previewEnabled: row.notification_preview_enabled ?? true,
+      callsEnabled: row.call_notifications_enabled ?? true,
     },
   };
 }

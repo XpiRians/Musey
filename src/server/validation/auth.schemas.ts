@@ -377,12 +377,16 @@ export const updateNotificationPreferencesSchema = z
     soundEnabled: z.boolean().optional(),
     browserNotificationsEnabled: z.boolean().optional(),
     pushEnabled: z.boolean().optional(),
+    previewEnabled: z.boolean().optional(),
+    callsEnabled: z.boolean().optional(),
   })
   .refine(
     (data) =>
       data.soundEnabled !== undefined ||
       data.browserNotificationsEnabled !== undefined ||
-      data.pushEnabled !== undefined,
+      data.pushEnabled !== undefined ||
+      data.previewEnabled !== undefined ||
+      data.callsEnabled !== undefined,
     { message: 'Provide at least one notification setting.' },
   );
 

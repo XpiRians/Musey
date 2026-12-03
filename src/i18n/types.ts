@@ -366,6 +366,7 @@ export interface TranslationDictionary {
   };
   notifications: {
     title: string;
+    settingsSubtitle: string;
     emptyTitle: string;
     emptyDescription: string;
     markAllRead: string;
@@ -378,6 +379,16 @@ export interface TranslationDictionary {
     pushUnsupported: string;
     newContactTitle: string;
     unreadCountLabel: string;
+    previewLabel: string;
+    previewDesc: string;
+    callsLabel: string;
+    callsDesc: string;
+    statusGranted: string;
+    statusDenied: string;
+    statusDefault: string;
+    deniedHint: string;
+    newMessageHiddenPreview: string;
+    incomingCallAlert: string;
   };
   settings: {
     title: string;
@@ -621,6 +632,7 @@ export interface TranslationDictionary {
     reactionsAria: string;
     uploadGroupAvatarBtn: string;
     membersHiddenNotice: string;
+    inviteInvalidOrExpired: string;
     adminPerms: {
       canDeleteMessages: string;
       canBanUsers: string;
